@@ -7,9 +7,9 @@ import type { BackendSession, SessionListResponse } from './adaptBackendEvent'
 
 const hostname = typeof window !== 'undefined' ? window.location.hostname : ''
 const isLocalhost = !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
-// Production fallback keeps the deployed Netlify site wired to the Render API
-// even if VITE_API_URL was not injected at build time.
-const fallbackBase = isLocalhost ? 'http://localhost:3000' : 'https://science-bots-backend.onrender.com'
+// Production fallback keeps the deployed Netlify site wired to the project's
+// own Render API even if VITE_API_URL was not injected at build time.
+const fallbackBase = isLocalhost ? 'http://localhost:3000' : 'https://science-bots-api.onrender.com'
 const rawBase = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || fallbackBase) as string
 export const API_BASE = rawBase.trim().replace(/\/+$/, '').replace(/\/api$/, '')
 

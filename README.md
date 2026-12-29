@@ -5,10 +5,9 @@
 Science Bots is a multi-agent AI research platform that turns a research topic into a publication-style manuscript grounded only in real retrieved scholarly literature. It retrieves and ranks sources from OpenAlex (with Crossref failover), verifies claims against the retrieved evidence, drafts and revises the paper with Gemini, and runs a deterministic scholarly integrity audit before presenting the final manuscript.
 
 🌐 **Live Demo:** [Science Bots](https://effortless-duckanoo-f35f47.netlify.app)  
-⚙️ **Backend API:** [science-bots-backend.onrender.com](https://science-bots-backend.onrender.com/api/health)  
 💻 **GitHub Repository:** [HackathonDuo-Nexora/Science-Bots](https://github.com/HackathonDuo-Nexora/Science-Bots)
 
-> The backend runs on Render's free tier and may take 30–60 seconds to wake up on the first request.
+> The backend is deployed as a Render Web Service from `render.yaml`. On Render's free tier the first request may take 30–60 seconds to wake up.
 
 ---
 
@@ -170,9 +169,8 @@ npm run build
 
 - **Frontend (Netlify):** https://effortless-duckanoo-f35f47.netlify.app  
   Build command: `npm run build` from `Frontend/` — publish directory `dist`.
-- **Backend (Render):** https://science-bots-backend.onrender.com  
-  Root directory: `Backend` — build command `npm install`, start command `npm start`.
-- **Frontend API URL:** set `VITE_API_URL=https://science-bots-backend.onrender.com`. On non-localhost hosts the app also falls back to the Render API if the variable is absent.
+- **Backend (Render):** provisioned from [`render.yaml`](./render.yaml) as the web service `science-bots-api` (root directory `Backend`, build command `npm install`, start command `npm start`). Set `GEMINI_API_KEY` in the Render dashboard during blueprint creation.
+- **Frontend API URL:** set `VITE_API_URL` on Netlify to the new Render service URL (for example `https://science-bots-api.onrender.com`), and update the non-localhost fallback in `Frontend/src/events/api.ts` if the assigned URL differs.
 
 ## 🔐 Security and Limitations
 

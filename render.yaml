@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: science-bots-api
+    runtime: node
+    plan: free
+    rootDir: Backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 24
+      - key: RESEARCH_MODE
+        value: real
+      - key: RESEARCH_FALLBACK_TO_DEMO
+        value: false
+      - key: FRONTEND_URL
+        value: https://effortless-duckanoo-f35f47.netlify.app
+      - key: GEMINI_API_KEY
+        sync: false
