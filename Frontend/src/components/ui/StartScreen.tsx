@@ -1,7 +1,7 @@
 // ============================================================
 // StartScreen — topic input + citation style + suggestions + history
-// Design: "Deep Ink + Cold Precision" — premium card overlay
-// Uses store.startMission() — no workflow logic here.
+// Design: warm editorial mission briefing card above the lab.
+// Uses store.startMission() via App — no workflow logic here.
 // ============================================================
 
 import { useEffect, useState } from 'react'
@@ -132,116 +132,66 @@ export function StartScreen({ onStart, onOpenSession, onResumeLast }: StartScree
       <div className="start-card">
         {/* Accent bar is rendered via ::before in CSS */}
         <div className="start-card-inner">
-          {/* Logo + title */}
-          <div style={{ textAlign: 'center', marginBottom: 20 }}>
-            <div style={{
-              width: 48,
-              height: 48,
-              borderRadius: 13,
-              background: '#14161A',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 14px',
-              boxShadow: '0 2px 12px rgba(99,149,255,0.20)',
-            }}>
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="12" r="3.5" fill="#CFE0FF" />
-                <line x1="12" y1="2" x2="12" y2="6.5" stroke="#CFE0FF" strokeWidth="2" strokeLinecap="round" />
-                <line x1="12" y1="17.5" x2="12" y2="22" stroke="#CFE0FF" strokeWidth="2" strokeLinecap="round" />
-                <line x1="2" y1="12" x2="6.5" y2="12" stroke="#D9F2E6" strokeWidth="2" strokeLinecap="round" />
-                <line x1="17.5" y1="12" x2="22" y2="12" stroke="#D9F2E6" strokeWidth="2" strokeLinecap="round" />
+          {/* Mission briefing header */}
+          <div className="start-hero">
+            <div className="start-step-label">
+              <span className="start-step-dot" aria-hidden="true" />
+              MISSION BRIEFING · STAGE 01
+            </div>
+
+            <div className="start-logo" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="3.5" fill="#FFE3B0" />
+                <line x1="12" y1="2" x2="12" y2="6.5" stroke="#FFE3B0" strokeWidth="2" strokeLinecap="round" />
+                <line x1="12" y1="17.5" x2="12" y2="22" stroke="#FFE3B0" strokeWidth="2" strokeLinecap="round" />
+                <line x1="2" y1="12" x2="6.5" y2="12" stroke="#BFD8D0" strokeWidth="2" strokeLinecap="round" />
+                <line x1="17.5" y1="12" x2="22" y2="12" stroke="#BFD8D0" strokeWidth="2" strokeLinecap="round" />
                 <line x1="4.93" y1="4.93" x2="8.1" y2="8.1" stroke="#B8D0FF" strokeWidth="1.5" strokeLinecap="round" />
                 <line x1="15.9" y1="15.9" x2="19.07" y2="19.07" stroke="#B8D0FF" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
             </div>
 
-            <div style={{
-              fontFamily: 'var(--font-mono)',
-              fontWeight: 700,
-              fontSize: 13,
-              letterSpacing: '0.09em',
-              color: '#14161A',
-              marginBottom: 3,
-            }}>
-              SCIENCE BOTS
-            </div>
-            <div style={{
-              fontFamily: 'var(--font-sans)',
-              fontSize: 11.5,
-              color: '#6B7280',
-              marginBottom: 10,
-            }}>
-              Autonomous Research Laboratory
-            </div>
+            <div className="start-brand">SCIENCE BOTS</div>
+            <div className="start-sub">Autonomous Research Atelier</div>
 
-            <div style={{
-              fontFamily: 'var(--font-sans)',
-              fontSize: 18,
-              fontWeight: 600,
-              color: '#14161A',
-              lineHeight: 1.3,
-            }}>
-              What should the agents research?
-            </div>
-            <div style={{
-              fontFamily: 'var(--font-sans)',
-              fontSize: 11,
-              color: '#7A8190',
-              marginTop: 5,
-              lineHeight: 1.45,
-            }}>
+            <h2 className="start-title">What should the agents research?</h2>
+            <p className="start-desc">
               Five agents are sipping chai at the Chai Corner. Give them a question —
               they&rsquo;ll retrieve real scholarly literature from OpenAlex / Crossref, verify claims,
               draft a grounded manuscript and audit it for citation integrity and originality.
-            </div>
+            </p>
 
-            <div style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              marginTop: 10,
-              padding: '3px 10px',
-              borderRadius: 20,
-              background: '#FFF5E6',
-              border: '1px solid #EFDBC0',
-              fontFamily: 'var(--font-mono)',
-              fontSize: 9,
-              fontWeight: 600,
-              letterSpacing: '0.04em',
-              color: '#8A5A2B',
-            }}>
+            <div className="start-chai-pill">
               <span aria-hidden="true">☕</span>
               Chai Corner is open · 5 agents on break
             </div>
           </div>
 
           {/* Topic input */}
-          <input
-            id="topic-input"
-            className="start-input"
-            type="text"
-            placeholder="Enter a specific research topic..."
-            value={topic}
-            maxLength={MAX_TOPIC_LENGTH}
-            onChange={(e) => setTopic(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleStart()}
-            autoFocus
-            style={{ marginBottom: 8 }}
-          />
+          <div className="start-field">
+            <label htmlFor="topic-input" className="start-section-label">RESEARCH QUESTION</label>
+            <input
+              id="topic-input"
+              className="start-input"
+              type="text"
+              placeholder="Enter a specific research topic..."
+              value={topic}
+              maxLength={MAX_TOPIC_LENGTH}
+              onChange={(e) => setTopic(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleStart()}
+              autoFocus
+            />
+          </div>
 
           {/* Suggestion chips */}
-          <div style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: 6,
-            marginBottom: 14,
-          }}>
+          <div className="start-suggestions">
             {SUGGESTIONS.map((s) => (
               <button
                 key={s}
+                type="button"
                 className="suggestion-chip"
                 onClick={() => handlePickSuggestion(s)}
+                title={s}
               >
                 {s}
               </button>
@@ -249,7 +199,7 @@ export function StartScreen({ onStart, onOpenSession, onResumeLast }: StartScree
           </div>
 
           {/* Citation style selector */}
-          <div style={{ marginBottom: 12 }}>
+          <div className="start-block">
             <div className="start-section-label">CITATION STYLE</div>
             <div className="style-grid" role="radiogroup" aria-label="Citation style">
               {CITATION_STYLES.map((s) => (
@@ -273,7 +223,7 @@ export function StartScreen({ onStart, onOpenSession, onResumeLast }: StartScree
           </div>
 
           {/* Optional manuscript author metadata */}
-          <div style={{ marginBottom: 14 }}>
+          <div className="start-block start-block-author">
             <button
               type="button"
               className="author-toggle"
@@ -311,7 +261,7 @@ export function StartScreen({ onStart, onOpenSession, onResumeLast }: StartScree
 
           {/* Recent topics */}
           {recentTopics.length > 0 && (
-            <div style={{ marginBottom: 14 }}>
+            <div className="start-block">
               <div className="start-section-label">RECENT TOPICS</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {recentTopics.map((t) => (
@@ -345,22 +295,17 @@ export function StartScreen({ onStart, onOpenSession, onResumeLast }: StartScree
             onClick={handleStart}
             disabled={!canStart}
           >
-            GENERATE {selectedStyle.label.toUpperCase()} MANUSCRIPT
+            <span>GENERATE {selectedStyle.label.toUpperCase()} MANUSCRIPT</span>
+            <span className="start-btn-arrow" aria-hidden="true">→</span>
           </button>
 
-          <div style={{
-            marginTop: 10,
-            textAlign: 'center',
-            fontFamily: 'var(--font-sans)',
-            fontSize: 11,
-            color: '#6B7280',
-          }}>
+          <div className="start-reassurance">
             Real retrieved literature only · citation-validated · AI-writing audit · no synthetic content
           </div>
 
           {/* Resume last finished paper */}
           {lastSession && onResumeLast && (
-            <div className="start-history-block" style={{ marginTop: 18 }}>
+            <div className="start-history-block" style={{ marginTop: 16 }}>
               <div className="start-section-label">LAST PAPER ON THIS DEVICE</div>
               <div className="history-row">
                 <div style={{ minWidth: 0, flex: 1 }}>
@@ -387,7 +332,7 @@ export function StartScreen({ onStart, onOpenSession, onResumeLast }: StartScree
           )}
 
           {/* Backend session history */}
-          <div className="start-history-block" style={{ marginTop: 16 }}>
+          <div className="start-history-block" style={{ marginTop: 14 }}>
             <div className="start-section-label">
               SESSION HISTORY
               {loadingHistory && <span style={{ color: '#A0A7B4' }}> · LOADING…</span>}

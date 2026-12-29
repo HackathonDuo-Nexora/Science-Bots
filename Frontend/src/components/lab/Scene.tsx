@@ -6,6 +6,7 @@
 import { useEffect } from 'react'
 import { Canvas, useThree } from '@react-three/fiber'
 import type { OrthographicCamera as ThreeOrthoCamera } from 'three'
+import { StudioDeck } from './StudioDeck'
 import { Platform } from './Platform'
 import { AgentStations } from './AgentStations'
 import { RouteLines } from './RouteLines'
@@ -24,13 +25,18 @@ function CameraRig() {
   useEffect(() => {
     const cam = camera as ThreeOrthoCamera
     if (!cam.isOrthographicCamera) return
-    // Dynamically adjust frustum height based on viewport dimensions
-    // ensuring comfortable clearance on 1366x768 and compact screens
-    let f = 13.2
+    // Frustum height is tuned so the diagonal slab sits inside the
+    // HUD frame (command rail + side rails + evidence dock) with
+    // breathing room for the studio deck on every breakpoint.
+    let f = 17.0
+    if (size.width < 1280 || size.height < 820) {
+      f = 18.0
+    }
     if (size.width < 1000 || size.height < 700) {
-      f = 15.0
-    } else if (size.width < 1250 || size.height < 800) {
-      f = 14.0
+      f = 19.6
+    }
+    if (size.width < 720) {
+      f = 21.5
     }
     const aspect = size.width / size.height
     cam.left   = (-f * aspect) / 2
@@ -40,7 +46,8 @@ function CameraRig() {
     cam.near   = 0.1
     cam.far    = 200
     cam.position.set(20, 17, 20)
-    cam.lookAt(0, 0, 0)
+    // Aim slightly low so the slab floats a touch above the dock line.
+    cam.lookAt(0, -0.5, 0)
     cam.updateProjectionMatrix()
   }, [camera, size])
 
@@ -113,13 +120,11 @@ export function Scene() {
       }}
       dpr={[1, 1.5]}
       style={{ width: '100%', height: '100%', display: 'block' }}
-      gl={{ antialias: true, alpha: false }}
+      gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
     >
-      {/* Warm cream background */}
-      <color attach="background" args={['#F4F1EA']} />
-
       <CameraRig />
       <Lights />
+      <StudioDeck />
       <Platform />
       <LabDecor />
       <Cafe />
@@ -130,4 +135,3 @@ export function Scene() {
     </Canvas>
   )
 }
-

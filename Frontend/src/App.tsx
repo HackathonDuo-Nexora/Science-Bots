@@ -20,8 +20,7 @@ import {
 import { Scene } from '@/components/lab/Scene'
 import { LaunchScreen }        from '@/components/ui/LaunchScreen'
 import { StartScreen }         from '@/components/ui/StartScreen'
-import { TopBranding }         from '@/components/ui/TopBranding'
-import { MissionPill }         from '@/components/ui/MissionPill'
+import { CommandBar }          from '@/components/ui/CommandBar'
 import { ActivityPanel }       from '@/components/ui/ActivityPanel'
 import { ClaimCard }           from '@/components/ui/ClaimCard'
 import { ConflictBanner }      from '@/components/ui/ConflictBanner'
@@ -143,16 +142,23 @@ function App() {
     setHasLaunched(true)
   }
 
+  const workspaceLive = hasLaunched && phase !== 'start'
+  const showEvidenceDock = phase === 'active' || phase === 'completed'
+
   return (
-    <div style={{
-      width: '100vw',
-      height: '100vh',
-      overflow: 'hidden',
-      position: 'relative',
-      background: 'var(--bg)',
-    }}>
+    <div className="app-shell">
+      {/* Ambient studio backdrop behind the transparent WebGL canvas */}
+      <div className="app-world" aria-hidden="true">
+        <div className="app-world-glow app-world-glow-a" />
+        <div className="app-world-glow app-world-glow-b" />
+        <div className="app-world-grid" />
+        <div className="app-world-vignette" />
+      </div>
+
       {/* 3D world — always rendered */}
-      <Scene />
+      <div className="scene-layer">
+        <Scene />
+      </div>
 
       {/* HUD layer — sits above the canvas */}
       <div className="hud">
@@ -170,29 +176,37 @@ function App() {
           />
         )}
 
-        {/* Persistent UI — shown once workspace is launched */}
-        {hasLaunched && (
-          <>
-            <TopBranding />
-            <MissionPill onCancel={handleCancel} onNewResearch={handleReset} />
-            <ActivityPanel />
-            <StoryTicker />
-          </>
+        {/* Mission frame — top command rail, side rails and bottom evidence dock */}
+        {workspaceLive && (
+          <div className="mission-frame">
+            <CommandBar onCancel={handleCancel} onNewResearch={handleReset} />
+
+            <aside className="hud-rail hud-rail-left" aria-label="Lab life">
+              <StoryTicker />
+            </aside>
+
+            <aside className="hud-rail hud-rail-right" aria-label="Mission activity">
+              <ActivityPanel />
+            </aside>
+
+            {showEvidenceDock && (
+              <div className="hud-dock">
+                <div className="hud-dock-slot hud-dock-left">
+                  <ClaimCard />
+                </div>
+                <div className="hud-dock-slot hud-dock-center">
+                  <PaperBadgeAndViewer />
+                </div>
+                <div className="hud-dock-slot hud-dock-right">
+                  <ConflictBanner />
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Status overlays (loading, error, disconnected, cancelled) */}
         <StatusOverlay onReset={handleReset} />
-
-        {/* Bottom panels — only during active/completed phases */}
-        {(phase === 'active' || phase === 'completed') && (
-          <>
-            <ClaimCard />
-            <ConflictBanner />
-          </>
-        )}
-
-        {/* Final paper badge + viewer */}
-        <PaperBadgeAndViewer />
       </div>
     </div>
   )

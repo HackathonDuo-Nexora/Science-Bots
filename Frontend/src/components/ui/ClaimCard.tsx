@@ -1,7 +1,7 @@
 // ============================================================
-// ClaimCard — bottom-left claim evidence panel
-// Shows all claims with a selector, current claim, sources,
-// verification status and confidence. Clicking opens EvidenceView.
+// ClaimCard — bottom-left evidence dock
+// Shows the selected claim, verification badge, confidence and
+// linked sources. Expands into a detailed evidence view.
 // ============================================================
 
 import { useState } from 'react'
@@ -33,29 +33,21 @@ function VerificationBadge({
   }
   const s = map[effectiveStatus]
   return (
-    <span style={{
-      fontFamily: 'var(--font-mono)',
-      fontSize: 9,
-      fontWeight: 700,
-      padding: '2px 7px',
-      borderRadius: 12,
-      background: s.bg,
-      color: s.color,
-      border: `1px solid ${s.border}`,
-      letterSpacing: '0.06em',
-      whiteSpace: 'nowrap',
-    }}>
+    <span
+      className="claim-badge"
+      style={{ background: s.bg, color: s.color, borderColor: s.border }}
+    >
       {s.label}
     </span>
   )
 }
 
-function statusDotColor(status: Claim['verificationStatus']): string {
+function statusTone(status: Claim['verificationStatus']): 'ok' | 'bad' | 'warn' | 'idle' {
   switch (status) {
-    case 'supported': return 'var(--green)'
-    case 'conflict': return 'var(--red)'
-    case 'unsupported': return 'var(--amber)'
-    default: return 'var(--dash-text-dim)'
+    case 'supported': return 'ok'
+    case 'conflict': return 'bad'
+    case 'unsupported': return 'warn'
+    default: return 'idle'
   }
 }
 
@@ -74,46 +66,12 @@ function sourceLine(source: Source): string {
 // Source chip
 // ─────────────────────────────────────────────
 function SourceChip({ source }: { source: Source }) {
-  const stanceColor =
-    source.stance === 'supports'     ? 'var(--green)' :
-    source.stance === 'contradicts'  ? 'var(--red)' :
-    'var(--dash-text-muted)'
-
+  const stance = source.stance === 'supports' ? 'supports' : source.stance === 'contradicts' ? 'contradicts' : 'neutral'
   return (
-    <div style={{
-      display: 'flex',
-      alignItems: 'center',
-      gap: 5,
-      padding: '3px 8px 3px 5px',
-      borderRadius: 6,
-      background: '#F8F5EF',
-      border: '1px solid var(--border-soft)',
-      fontSize: 10,
-      color: 'var(--dash-text-muted)',
-      fontFamily: 'var(--font-sans)',
-    }}>
-      <span style={{
-        width: 5, height: 5, borderRadius: '50%',
-        background: stanceColor, flexShrink: 0,
-      }} />
-      <span style={{
-        maxWidth: 210,
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        whiteSpace: 'nowrap',
-      }}>
-        {source.title}
-      </span>
-      {source.year && (
-        <span style={{
-          fontFamily: 'var(--font-mono)',
-          fontSize: 8.5,
-          color: 'var(--dash-text-dim)',
-          flexShrink: 0,
-        }}>
-          {source.year}
-        </span>
-      )}
+    <div className={`source-chip source-chip-${stance}`}>
+      <span className="source-chip-dot" />
+      <span className="source-chip-title">{source.title}</span>
+      {source.year && <span className="source-chip-year">{source.year}</span>}
     </div>
   )
 }
@@ -131,213 +89,85 @@ function EvidenceView({ claim, sources, onClose }: {
     : null
 
   return (
-    <div className="panel" style={{ padding: '12px 14px', marginTop: 6 }}>
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 10,
-      }}>
-        <span style={{
-          fontFamily: 'var(--font-mono)',
-          fontSize: 9,
-          fontWeight: 700,
-          color: 'var(--dash-text-muted)',
-          letterSpacing: '0.1em',
-        }}>
-          EVIDENCE DETAIL
-        </span>
+    <motion.div
+      className="hud-card evidence-view"
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+    >
+      <div className="evidence-head">
+        <div className="hud-card-heading">
+          <span className="hud-card-kicker">EVIDENCE DETAIL</span>
+          <span className="hud-count-pill">{sources.length} SRC</span>
+        </div>
         <button
+          type="button"
+          className="hud-icon-btn"
           onClick={onClose}
           aria-label="Close evidence detail"
-          style={{
-            background: 'none', border: 'none', cursor: 'pointer',
-            fontFamily: 'var(--font-mono)', fontSize: 10,
-            color: 'var(--dash-text-dim)', padding: '0 2px',
-          }}
+          title="Close evidence detail"
         >
           ✕
         </button>
       </div>
 
-      {/* Claim text */}
-      <div style={{
-        fontFamily: 'var(--font-sans)',
-        fontSize: 11,
-        color: 'var(--dash-text-primary)',
-        lineHeight: 1.5,
-        padding: '8px 10px',
-        background: '#F8F5EF',
-        borderRadius: 6,
-        marginBottom: 8,
-      }}>
-        {claim.text}
-      </div>
+      <div className="evidence-scroll sb-scroll">
+        <div className="evidence-claim-text">{claim.text}</div>
 
-      {/* Assessment */}
-      {claim.summary && (
-        <div style={{
-          fontFamily: 'var(--font-sans)',
-          fontSize: 10,
-          color: 'var(--dash-text-muted)',
-          lineHeight: 1.45,
-          padding: '6px 9px',
-          background: '#FAFAF8',
-          border: '1px solid var(--border-soft)',
-          borderRadius: 6,
-          marginBottom: 10,
-        }}>
-          <span style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 8.5,
-            fontWeight: 700,
-            letterSpacing: '0.08em',
-            color: 'var(--dash-text-dim)',
-            display: 'block',
-            marginBottom: 3,
-          }}>
-            ASSESSMENT
-          </span>
-          {claim.summary}
-        </div>
-      )}
+        {claim.summary && (
+          <div className="evidence-summary">
+            <span className="evidence-label">REVIEWER ASSESSMENT</span>
+            {claim.summary}
+          </div>
+        )}
 
-      {/* Sources */}
-      <div style={{
-        fontFamily: 'var(--font-mono)',
-        fontSize: 9,
-        color: 'var(--dash-text-muted)',
-        letterSpacing: '0.08em',
-        marginBottom: 6,
-      }}>
-        SOURCES ({sources.length})
-      </div>
-      {sources.length === 0 ? (
-        <div style={{
-          fontFamily: 'var(--font-sans)',
-          fontSize: 10,
-          color: 'var(--dash-text-dim)',
-          padding: '4px 0',
-        }}>
-          No linked sources for this claim.
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 220, overflowY: 'auto' }} className="sb-scroll">
-          {sources.map((src) => {
-            const meta = sourceLine(src)
-            return (
-              <div key={src.id} style={{
-                padding: '6px 8px',
-                borderRadius: 6,
-                background: '#FAFAF8',
-                border: `1px solid ${src.stance === 'contradicts' ? '#F0C0C0' : 'var(--border-soft)'}`,
-              }}>
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 5,
-                  marginBottom: 2,
-                }}>
-                  <span style={{
-                    width: 6, height: 6, borderRadius: '50%',
-                    background: src.stance === 'supports' ? 'var(--green)' :
-                                src.stance === 'contradicts' ? 'var(--red)' : 'var(--dash-text-muted)',
-                    flexShrink: 0,
-                    marginTop: 4,
-                  }} />
-                  <div style={{ minWidth: 0 }}>
-                    {src.url ? (
-                      <a
-                        href={src.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          fontFamily: 'var(--font-sans)',
-                          fontSize: 10,
-                          fontWeight: 600,
-                          color: 'var(--dash-text-primary)',
-                          textDecoration: 'none',
-                        }}
-                        onMouseEnter={(e) => { e.currentTarget.style.textDecoration = 'underline' }}
-                        onMouseLeave={(e) => { e.currentTarget.style.textDecoration = 'none' }}
-                      >
-                        {src.title}
-                      </a>
-                    ) : (
-                      <span style={{
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: 10,
-                        fontWeight: 600,
-                        color: 'var(--dash-text-primary)',
-                      }}>
-                        {src.title}
-                      </span>
-                    )}
-                    {meta && (
-                      <div style={{
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: 9,
-                        color: 'var(--dash-text-dim)',
-                        marginTop: 1,
-                        lineHeight: 1.35,
-                      }}>
-                        {meta}
-                      </div>
-                    )}
-                    {(src.citedBy !== undefined || src.relevance !== undefined) && (
-                      <div style={{
-                        fontFamily: 'var(--font-mono)',
-                        fontSize: 8.5,
-                        color: 'var(--dash-text-dim)',
-                        marginTop: 2,
-                        letterSpacing: '0.03em',
-                      }}>
-                        {src.citedBy !== undefined && src.citedBy > 0 ? `${src.citedBy} CITATIONS` : ''}
-                        {src.relevance !== undefined ? `${src.citedBy ? ' · ' : ''}RELEVANCE ${Math.round(src.relevance * 100)}%` : ''}
-                      </div>
-                    )}
+        <div className="evidence-label evidence-sources-label">LINKED SOURCES</div>
+        {sources.length === 0 ? (
+          <div className="evidence-empty">No linked sources for this claim.</div>
+        ) : (
+          <div className="evidence-source-list">
+            {sources.map((src) => {
+              const meta = sourceLine(src)
+              return (
+                <div
+                  key={src.id}
+                  className={`evidence-source${src.stance === 'contradicts' ? ' evidence-source-contradicts' : ''}`}
+                >
+                  <div className="evidence-source-head">
+                    <span className={`evidence-source-dot evidence-source-dot-${src.stance || 'neutral'}`} />
+                    <div className="evidence-source-copy">
+                      {src.url ? (
+                        <a
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="evidence-source-title"
+                        >
+                          {src.title}
+                        </a>
+                      ) : (
+                        <span className="evidence-source-title">{src.title}</span>
+                      )}
+                      {meta && <div className="evidence-source-meta">{meta}</div>}
+                      {(src.citedBy !== undefined || src.relevance !== undefined) && (
+                        <div className="evidence-source-stats">
+                          {src.citedBy !== undefined && src.citedBy > 0 ? `${src.citedBy} CITATIONS` : ''}
+                          {src.relevance !== undefined ? `${src.citedBy ? ' · ' : ''}RELEVANCE ${Math.round(src.relevance * 100)}%` : ''}
+                        </div>
+                      )}
+                    </div>
                   </div>
+                  {src.excerpt && <div className="evidence-excerpt">&ldquo;{src.excerpt}&rdquo;</div>}
                 </div>
-                {src.excerpt && (
-                  <div style={{
-                    fontFamily: 'var(--font-sans)',
-                    fontSize: 10,
-                    color: 'var(--dash-text-muted)',
-                    lineHeight: 1.4,
-                    paddingLeft: 11,
-                    display: '-webkit-box',
-                    WebkitLineClamp: 3,
-                    WebkitBoxOrient: 'vertical',
-                    overflow: 'hidden',
-                  }}>
-                    "{src.excerpt}"
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
+              )
+            })}
+          </div>
+        )}
+      </div>
 
-      {/* Verification status */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 6,
-        marginTop: 10,
-        paddingTop: 8,
-        borderTop: '1px solid var(--border-soft)',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 9,
-            color: 'var(--dash-text-muted)',
-            letterSpacing: '0.06em',
-          }}>
-            VERIFICATION
-          </span>
+      <div className="evidence-foot">
+        <div className="evidence-foot-status">
+          <span className="evidence-label">VERIFICATION</span>
           <VerificationBadge
             status={claim.verificationStatus}
             evidenceCount={claim.evidenceIds.length}
@@ -345,17 +175,10 @@ function EvidenceView({ claim, sources, onClose }: {
           />
         </div>
         {confidencePct !== null && (
-          <span style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 9,
-            fontWeight: 700,
-            color: 'var(--dash-text-muted)',
-          }}>
-            {confidencePct}% CONF
-          </span>
+          <span className="evidence-confidence">{confidencePct}% CONFIDENCE</span>
         )}
       </div>
-    </div>
+    </motion.div>
   )
 }
 
@@ -394,23 +217,20 @@ export function ClaimCard() {
     : null
 
   const verifiedCount = claims.filter((c) => c.verificationStatus === 'supported').length
+  const confidenceTone = confidencePct === null
+    ? 'idle'
+    : confidencePct >= 70 ? 'ok' : confidencePct >= 40 ? 'warn' : 'bad'
+
+  const toggle = () => {
+    if (claim) setExpanded((v) => !v)
+  }
 
   return (
     <motion.div
+      className="claim-card"
       initial={{ opacity: 0, y: 14 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.45, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-      style={{
-        position: 'absolute',
-        bottom: 24,
-        left: 20,
-        width: 300,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 0,
-        zIndex: 30,
-        maxHeight: 'calc(100vh - 120px)',
-      }}
     >
       {/* Evidence view (expanded) */}
       {expanded && claim && (
@@ -423,34 +243,29 @@ export function ClaimCard() {
 
       {/* Main claim card */}
       <div
-        className="panel"
-        style={{
-          padding: '12px 14px',
-          cursor: claim ? 'pointer' : 'default',
-          borderColor: claim?.verificationStatus === 'conflict' ? '#F0C0C0' : 'var(--border)',
-          transition: 'border-color 0.2s',
-          overflow: 'hidden',
+        className={`hud-card claim-card-main${claim?.verificationStatus === 'conflict' ? ' claim-card-conflict' : ''}`}
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            toggle()
+          }
         }}
-        onClick={() => claim && setExpanded(!expanded)}
+        role={claim ? 'button' : undefined}
+        tabIndex={claim ? 0 : undefined}
+        aria-expanded={claim ? expanded : undefined}
+        aria-label={claim ? 'Claim evidence' : undefined}
       >
         {/* Header */}
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: 8,
-          gap: 6,
-        }}>
-          <span style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 9,
-            fontWeight: 700,
-            color: 'var(--dash-text-muted)',
-            letterSpacing: '0.1em',
-            whiteSpace: 'nowrap',
-          }}>
-            CLAIMS {claims.length > 0 ? `(${verifiedCount}/${claims.length} VERIFIED)` : ''}
-          </span>
+        <div className="hud-card-head">
+          <div className="hud-card-heading">
+            <span className="hud-card-kicker">EVIDENCE</span>
+            <span className="hud-count-pill">
+              {claims.length > 0 ? `${verifiedCount}/${claims.length}` : '0'}
+            </span>
+            {claims.length > 0 && <span className="hud-card-sub-inline">CLAIMS VERIFIED</span>}
+          </div>
           {claim && (
             <VerificationBadge
               status={claim.verificationStatus}
@@ -462,56 +277,25 @@ export function ClaimCard() {
 
         {claim ? (
           <>
-            {/* All claims selector */}
+            {/* All claims selector — horizontal rail */}
             {claims.length > 1 && (
               <div
-                className="sb-scroll"
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 2,
-                  maxHeight: 88,
-                  overflowY: 'auto',
-                  marginBottom: 8,
-                  paddingRight: 2,
-                }}
+                className="claim-selector sb-scroll"
                 onClick={(e) => e.stopPropagation()}
               >
-                {claims.map((c) => {
+                {claims.map((c, idx) => {
                   const isSelected = c.id === claim.id
                   return (
                     <button
                       key={c.id}
+                      type="button"
+                      className={`claim-select-item${isSelected ? ' is-selected' : ''}`}
                       onClick={() => selectClaim(c.id)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        width: '100%',
-                        textAlign: 'left',
-                        background: isSelected ? '#F1F4FA' : 'transparent',
-                        border: `1px solid ${isSelected ? 'var(--border-active)' : 'transparent'}`,
-                        borderRadius: 5,
-                        padding: '3px 6px',
-                        cursor: 'pointer',
-                        color: 'var(--dash-text-muted)',
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: 10,
-                        lineHeight: 1.3,
-                      }}
+                      title={c.text || `Claim ${idx + 1}`}
                     >
-                      <span style={{
-                        width: 5, height: 5, borderRadius: '50%',
-                        background: statusDotColor(c.verificationStatus),
-                        flexShrink: 0,
-                      }} />
-                      <span style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}>
-                        {c.text || `Claim ${c.id}`}
-                      </span>
+                      <span className={`claim-select-dot claim-dot-${statusTone(c.verificationStatus)}`} />
+                      <span className="claim-select-num">{String(idx + 1).padStart(2, '0')}</span>
+                      <span className="claim-select-text">{c.text || `Claim ${idx + 1}`}</span>
                     </button>
                   )
                 })}
@@ -519,90 +303,57 @@ export function ClaimCard() {
             )}
 
             {/* Claim text */}
-            <div style={{
-              fontFamily: 'var(--font-sans)',
-              fontSize: 11,
-              color: 'var(--dash-text-primary)',
-              lineHeight: 1.5,
-              marginBottom: 6,
-              display: '-webkit-box',
-              WebkitLineClamp: 3,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-            }}>
-              {claim.text}
-            </div>
+            <div className="claim-text">{claim.text}</div>
 
-            {/* Evidence count + confidence */}
-            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
-              <span style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 9,
-                color: 'var(--dash-text-muted)',
-              }}>
-                {claim.evidenceIds.length} evidence
-              </span>
-              <span style={{ color: 'var(--dash-text-dim)', fontSize: 9 }}>·</span>
-              <span style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 9,
-                color: 'var(--dash-text-muted)',
-              }}>
-                {claim.sourceIds.length} sources
-              </span>
+            {/* Evidence counts + confidence bar */}
+            <div className="claim-metrics">
+              <div className="claim-metric">
+                <span className="claim-metric-num">{claim.evidenceIds.length}</span>
+                <span className="claim-metric-label">EVIDENCE</span>
+              </div>
+              <div className="claim-metric">
+                <span className="claim-metric-num">{claim.sourceIds.length}</span>
+                <span className="claim-metric-label">SOURCES</span>
+              </div>
               {confidencePct !== null && (
-                <>
-                  <span style={{ color: 'var(--dash-text-dim)', fontSize: 9 }}>·</span>
-                  <span style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: 9,
-                    fontWeight: 700,
-                    color: confidencePct >= 70 ? '#1A7A4E' : confidencePct >= 40 ? '#854400' : '#B02020',
-                  }}>
-                    {confidencePct}% conf
-                  </span>
-                </>
+                <div className="claim-confidence">
+                  <div className="claim-confidence-head">
+                    <span className="claim-metric-label">CONFIDENCE</span>
+                    <span className={`claim-confidence-value claim-tone-${confidenceTone}`}>{confidencePct}%</span>
+                  </div>
+                  <div className="claim-confidence-track">
+                    <div
+                      className={`claim-confidence-fill claim-fill-${confidenceTone}`}
+                      style={{ width: `${Math.max(0, Math.min(100, confidencePct))}%` }}
+                    />
+                  </div>
+                </div>
               )}
             </div>
 
             {/* Source chips */}
             {orderedClaimSources.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <div className="claim-source-list">
                 {orderedClaimSources.slice(0, 2).map((src) => (
                   <SourceChip key={src.id} source={src} />
                 ))}
                 {orderedClaimSources.length > 2 && (
-                  <span style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: 9,
-                    color: 'var(--dash-text-muted)',
-                    paddingLeft: 5,
-                  }}>
-                    +{orderedClaimSources.length - 2} more
-                  </span>
+                  <span className="claim-more-sources">+{orderedClaimSources.length - 2} more sources</span>
                 )}
               </div>
             )}
 
-            <div style={{
-              marginTop: 8,
-              fontFamily: 'var(--font-mono)',
-              fontSize: 9,
-              color: 'var(--dash-text-muted)',
-              letterSpacing: '0.04em',
-            }}>
-              {expanded ? 'CLICK TO COLLAPSE' : 'CLICK FOR EVIDENCE'}
+            <div className="claim-foot">
+              <span className="claim-foot-hint">
+                {expanded ? 'HIDE EVIDENCE DETAIL' : 'OPEN EVIDENCE DETAIL'}
+              </span>
+              <span className={`claim-foot-chevron${expanded ? ' is-open' : ''}`} aria-hidden="true">⌃</span>
             </div>
           </>
         ) : (
-          <div style={{
-            padding: '12px 0',
-            textAlign: 'center',
-            fontFamily: 'var(--font-sans)',
-            fontSize: 11,
-            color: 'var(--dash-text-muted)',
-          }}>
-            Awaiting claims...
+          <div className="claim-empty">
+            <span className="claim-empty-orbit" aria-hidden="true" />
+            Awaiting first verified claim from the lab…
           </div>
         )}
       </div>

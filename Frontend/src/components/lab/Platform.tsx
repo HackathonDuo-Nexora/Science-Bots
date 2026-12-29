@@ -1,21 +1,12 @@
 // ============================================================
 // Platform — The single floating research-lab slab
-// Simple rounded box, cream palette, receives + casts shadows
+// Rounded cream slab with a thin base ledge. Shadows now land
+// on the StudioDeck blueprint floor underneath.
 // ============================================================
 
 import { useRef } from 'react'
 import { RoundedBox } from '@react-three/drei'
 import type { Mesh } from 'three'
-
-// Soft elliptical drop-shadow decal beneath the platform
-function DropShadow() {
-  return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.72, 0]} receiveShadow>
-      <planeGeometry args={[13, 13]} />
-      <meshBasicMaterial color="#C8C2B4" transparent opacity={0.18} />
-    </mesh>
-  )
-}
 
 export function Platform() {
   const ref = useRef<Mesh>(null)
@@ -47,13 +38,15 @@ export function Platform() {
         <meshLambertMaterial color="#DDD8CE" />
       </RoundedBox>
 
-      {/* Invisible shadow-receiving ground plane */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.2, 0]} receiveShadow>
-        <planeGeometry args={[40, 40]} />
-        <shadowMaterial transparent opacity={0.12} />
+      {/* Brass inlay strips along the two front edges of the slab */}
+      <mesh position={[0, -0.16, 5.47]} castShadow>
+        <boxGeometry args={[9.7, 0.035, 0.035]} />
+        <meshLambertMaterial color="#C9B284" />
       </mesh>
-
-      <DropShadow />
+      <mesh position={[5.47, -0.16, 0]} castShadow>
+        <boxGeometry args={[0.035, 0.035, 9.7]} />
+        <meshLambertMaterial color="#C9B284" />
+      </mesh>
     </group>
   )
 }

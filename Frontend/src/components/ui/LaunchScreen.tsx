@@ -126,6 +126,21 @@ export function LaunchScreen({ onLaunch }: LaunchScreenProps) {
               them sipping chai at the Chai Corner.
             </p>
 
+            <div className="launch-proof-row" aria-label="Platform guarantees">
+              <span className="launch-proof-chip">
+                <span className="launch-proof-dot launch-proof-dot-blue" />
+                Real OpenAlex &amp; Crossref literature
+              </span>
+              <span className="launch-proof-chip">
+                <span className="launch-proof-dot launch-proof-dot-green" />
+                Claim-level evidence checks
+              </span>
+              <span className="launch-proof-chip">
+                <span className="launch-proof-dot launch-proof-dot-amber" />
+                Export-ready manuscripts
+              </span>
+            </div>
+
             <div className="launch-cta-block">
               <button
                 id="launch-start-btn"

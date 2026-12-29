@@ -376,7 +376,7 @@ export function StoryTicker() {
 
   return (
     <motion.aside
-      className="story-ticker"
+      className="story-ticker hud-card"
       aria-label="Lab life story"
       initial={{ opacity: 0, x: -14, y: 4 }}
       animate={{ opacity: 1, x: 0, y: 0 }}
@@ -385,7 +385,7 @@ export function StoryTicker() {
       <div className="story-head">
         <span className="story-live-dot" aria-hidden="true" />
         <span className="story-title">LAB LIFE</span>
-        <span className="story-mode">· THE CHAI CORNER</span>
+        <span className="story-mode">· CHAI CORNER</span>
         <button
           type="button"
           id="story-next-btn"

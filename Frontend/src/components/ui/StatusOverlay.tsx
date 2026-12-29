@@ -1,77 +1,33 @@
 // ============================================================
 // StatusOverlay — loading, disconnected, error, cancelled states
-// Lightweight — does NOT create extra pages.
+// Sits below the command rail and above the canvas without
+// covering the middle of the research platform.
 // ============================================================
 
 import { useScienceBotsStore } from '@/store/useScienceBotsStore'
 
-const resetBtnStyle = (color: string, border: string): React.CSSProperties => ({
-  background: 'none',
-  border: `1px solid ${border}`,
-  borderRadius: 5,
-  padding: '3px 10px',
-  fontFamily: 'var(--font-mono)',
-  fontSize: 9,
-  fontWeight: 700,
-  color,
-  cursor: 'pointer',
-  letterSpacing: '0.05em',
-})
-
 function Banner({
-  dotColor,
-  borderColor,
-  background,
+  tone,
   title,
-  titleColor,
   children,
   onReset,
   actionLabel = 'NEW RESEARCH',
 }: {
-  dotColor: string
-  borderColor: string
-  background: string
+  tone: 'warn' | 'error'
   title: string
-  titleColor: string
   children?: React.ReactNode
   onReset?: () => void
   actionLabel?: string
 }) {
   return (
-    <div style={{
-      position: 'absolute',
-      top: 72,
-      left: '50%',
-      transform: 'translateX(-50%)',
-      zIndex: 40,
-      maxWidth: 'calc(100vw - 40px)',
-    }}>
-      <div className="panel" style={{
-        padding: '10px 16px',
-        borderColor,
-        background,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 8,
-        flexWrap: 'wrap',
-        justifyContent: 'center',
-      }}>
-        <span style={{
-          width: 7, height: 7, borderRadius: '50%',
-          background: dotColor, flexShrink: 0,
-        }} />
-        <span style={{
-          fontFamily: 'var(--font-mono)',
-          fontSize: 10,
-          fontWeight: 700,
-          color: titleColor,
-          letterSpacing: '0.06em',
-        }}>
-          {title}
-        </span>
-        {children}
+    <div className="status-banner-wrap" role="status" aria-live="polite">
+      <div className={`hud-card status-banner status-banner-${tone}`}>
+        <span className="status-banner-dot" aria-hidden="true" />
+        <span className="status-banner-title">{title}</span>
+        <span className="status-banner-divider" aria-hidden="true" />
+        <div className="status-banner-copy">{children}</div>
         {onReset && (
-          <button onClick={onReset} style={{ ...resetBtnStyle(titleColor, borderColor), marginLeft: 4 }}>
+          <button type="button" className="cmd-btn cmd-btn-primary status-banner-btn" onClick={onReset}>
             {actionLabel}
           </button>
         )}
@@ -89,48 +45,21 @@ export function StatusOverlay({ onReset }: { onReset?: () => void }) {
 
   if (phase === 'loading') {
     return (
-      <div style={{
-        position: 'absolute',
-        top: '50%',
-        left: '50%',
-        transform: 'translate(-50%, -50%)',
-        textAlign: 'center',
-        pointerEvents: 'none',
-      }}>
-        <div style={{
-          fontFamily: 'var(--font-mono)',
-          fontSize: 12,
-          fontWeight: 700,
-          color: 'var(--dash-text-muted)',
-          letterSpacing: '0.12em',
-          marginBottom: 12,
-        }}>
-          INITIALIZING RESEARCH TEAM
+      <div className="status-loading" role="status" aria-live="polite">
+        <div className="hud-card status-loading-card">
+          <span className="status-loading-orbit" aria-hidden="true">
+            <span className="status-loading-core" />
+          </span>
+          <div>
+            <div className="status-loading-title">INITIALIZING RESEARCH TEAM</div>
+            <div className="status-loading-sub">Mugs down — the crew is heading to their desks.</div>
+          </div>
+          <div className="status-loading-dots" aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <span key={i} style={{ animationDelay: `${i * 0.18}s` }} />
+            ))}
+          </div>
         </div>
-        <div style={{
-          display: 'flex',
-          gap: 6,
-          justifyContent: 'center',
-        }}>
-          {[0, 1, 2].map((i) => (
-            <div
-              key={i}
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: 'var(--dash-text-muted)',
-                animation: `pulse 1.2s ease-in-out ${i * 0.2}s infinite`,
-              }}
-            />
-          ))}
-        </div>
-        <style>{`
-          @keyframes pulse {
-            0%, 100% { opacity: 0.2; transform: scale(1); }
-            50% { opacity: 1; transform: scale(1.3); }
-          }
-        `}</style>
       </div>
     )
   }
@@ -138,21 +67,11 @@ export function StatusOverlay({ onReset }: { onReset?: () => void }) {
   if (phase === 'disconnected') {
     return (
       <Banner
-        dotColor="var(--amber)"
-        borderColor="#F0D080"
-        background="#FFFBF0"
-        title="BACKEND DISCONNECTED"
-        titleColor="#B07800"
+        tone="warn"
+        title="STREAM INTERRUPTED"
         onReset={reset}
       >
-        <span style={{
-          fontFamily: 'var(--font-sans)',
-          fontSize: 11,
-          color: '#8A6A20',
-          maxWidth: 360,
-        }}>
-          The research stream was interrupted. Start a new session to reconnect.
-        </span>
+        The live research stream was interrupted. Start a new session to reconnect the crew.
       </Banner>
     )
   }
@@ -160,22 +79,11 @@ export function StatusOverlay({ onReset }: { onReset?: () => void }) {
   if (phase === 'error') {
     return (
       <Banner
-        dotColor="var(--red)"
-        borderColor="#F0C0C0"
-        background="#FFF8F8"
-        title="AGENT ERROR"
-        titleColor="#B02020"
+        tone="error"
+        title="MISSION STOPPED"
         onReset={reset}
       >
-        <span style={{
-          fontFamily: 'var(--font-sans)',
-          fontSize: 11,
-          color: '#8A2020',
-          maxWidth: 420,
-          lineHeight: 1.4,
-        }}>
-          {errorMessage || 'The research workflow stopped before completion.'}
-        </span>
+        {errorMessage || 'The research workflow stopped before completion.'}
       </Banner>
     )
   }
@@ -183,26 +91,11 @@ export function StatusOverlay({ onReset }: { onReset?: () => void }) {
   if (phase === 'cancelled') {
     return (
       <Banner
-        dotColor="var(--amber)"
-        borderColor="#F0D080"
-        background="#FFFBF0"
-        title="RESEARCH CANCELLED"
-        titleColor="#B07800"
+        tone="warn"
+        title="MISSION CANCELLED"
         onReset={reset}
       >
-        {topic && (
-          <span style={{
-            fontFamily: 'var(--font-sans)',
-            fontSize: 11,
-            color: '#8A6A20',
-            maxWidth: 360,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}>
-            "{topic}" was stopped. You can start a new mission below.
-          </span>
-        )}
+        {topic ? `“${topic}” was stopped. The crew is heading back to the Chai Corner.` : 'The run was stopped. The crew is heading back to the Chai Corner.'}
       </Banner>
     )
   }

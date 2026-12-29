@@ -30,52 +30,30 @@ function PaperBadge() {
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.45, ease: 'easeOut' }}
-      style={{
-        position: 'absolute',
-        bottom: 24,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        zIndex: 50,
-      }}
+      className="paper-badge-wrap"
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
     >
       <button
         id="paper-ready-badge"
+        type="button"
+        className="paper-ready-badge"
         onClick={() => setShowPaperViewer(true)}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '9px 18px',
-          background: '#14161A',
-          color: 'white',
-          border: 'none',
-          borderRadius: 24,
-          cursor: 'pointer',
-          fontFamily: 'var(--font-mono)',
-          fontSize: 11,
-          fontWeight: 700,
-          letterSpacing: '0.07em',
-          boxShadow: '0 4px 20px rgba(0,0,0,0.25)',
-          transition: 'transform 0.15s, box-shadow 0.15s',
-        }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.transform = 'translateY(-2px)'
-          e.currentTarget.style.boxShadow = '0 6px 24px rgba(0,0,0,0.30)'
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.transform = 'translateY(0)'
-          e.currentTarget.style.boxShadow = '0 4px 20px rgba(0,0,0,0.25)'
-        }}
+        title="Open the final manuscript"
       >
-        <span style={{
-          width: 8, height: 8, borderRadius: '50%',
-          background: '#22A06B',
-          flexShrink: 0,
-        }} />
-        MANUSCRIPT READY — VIEW
+        <span className="paper-badge-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+            <path d="M4 1.75h5.2L12.5 5v9.25H4V1.75Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+            <path d="M9 1.9V5.2h3.2" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+            <path d="M6 8h4.2M6 10.4h4.2M6 12.6h2.6" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+          </svg>
+        </span>
+        <span className="paper-badge-copy">
+          <span className="paper-badge-kicker">MANUSCRIPT READY</span>
+          <span className="paper-badge-sub">Read, cite &amp; export</span>
+        </span>
+        <span className="paper-badge-arrow" aria-hidden="true">→</span>
       </button>
     </motion.div>
   )

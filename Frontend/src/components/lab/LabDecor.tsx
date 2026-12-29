@@ -579,7 +579,7 @@ function Whiteboard() {
           style={{ pointerEvents: 'none', userSelect: 'none' }}
         >
           <div className="whiteboard-topic" title={topic}>
-            {topic.length > 58 ? `${topic.slice(0, 58)}…` : topic}
+            {topic.length > 36 ? `${topic.slice(0, 36)}…` : topic}
           </div>
         </Html>
       )}
