@@ -2,6 +2,7 @@
 // TopBranding — top-left brand mark + live pipeline chip
 // ============================================================
 
+import { motion } from 'framer-motion'
 import { useScienceBotsStore } from '@/store/useScienceBotsStore'
 import { CITATION_STYLES } from '@/types'
 
@@ -13,15 +14,21 @@ export function TopBranding() {
   if (phase === 'start') return null
 
   return (
-    <div className="top-branding" style={{
-      position: 'absolute',
-      top: 20,
-      left: 24,
-      display: 'flex',
-      flexDirection: 'column',
-      gap: 6,
-      zIndex: 30,
-    }}>
+    <motion.div
+      className="top-branding"
+      initial={{ opacity: 0, x: -14 }}
+      animate={{ opacity: 1, x: 0 }}
+      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+      style={{
+        position: 'absolute',
+        top: 20,
+        left: 24,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        zIndex: 30,
+      }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         {/* Logo mark */}
         <div style={{
@@ -78,6 +85,6 @@ export function TopBranding() {
           <span className="chip chip-blue">{styleMeta.label} STYLE</span>
         )}
       </div>
-    </div>
+    </motion.div>
   )
 }

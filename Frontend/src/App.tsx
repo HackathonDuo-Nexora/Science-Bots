@@ -27,6 +27,7 @@ import { ClaimCard }           from '@/components/ui/ClaimCard'
 import { ConflictBanner }      from '@/components/ui/ConflictBanner'
 import { PaperBadgeAndViewer } from '@/components/ui/PaperBadgeAndViewer'
 import { StatusOverlay }       from '@/components/ui/StatusOverlay'
+import { StoryTicker }         from '@/components/ui/StoryTicker'
 
 function App() {
   const [hasLaunched, setHasLaunched] = useState(false)
@@ -175,6 +176,7 @@ function App() {
             <TopBranding />
             <MissionPill onCancel={handleCancel} onNewResearch={handleReset} />
             <ActivityPanel />
+            <StoryTicker />
           </>
         )}
 

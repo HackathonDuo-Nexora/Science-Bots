@@ -4,6 +4,7 @@
 // Auto-resolves when claim is verified/supported.
 // ============================================================
 
+import { motion } from 'framer-motion'
 import { useScienceBotsStore } from '@/store/useScienceBotsStore'
 
 export function ConflictBanner() {
@@ -25,13 +26,18 @@ export function ConflictBanner() {
   // Once resolved, show a brief "verified" banner
   if (hasResolved) {
     return (
-      <div style={{
-        position: 'absolute',
-        bottom: 24,
-        right: 20,
-        width: 240,
-        zIndex: 30,
-      }}>
+      <motion.div
+        initial={{ opacity: 0, x: 16 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        style={{
+          position: 'absolute',
+          bottom: 24,
+          right: 20,
+          width: 240,
+          zIndex: 30,
+        }}
+      >
         <div className="panel" style={{
           padding: '10px 14px',
           borderColor: '#B8E8C8',
@@ -64,7 +70,7 @@ export function ConflictBanner() {
             </div>
           </div>
         </div>
-      </div>
+      </motion.div>
     )
   }
 
@@ -72,13 +78,18 @@ export function ConflictBanner() {
   if (!hasConflict) return null
 
   return (
-    <div style={{
-      position: 'absolute',
-      bottom: 24,
-      right: 20,
-      width: 240,
-      zIndex: 30,
-    }}>
+    <motion.div
+      initial={{ opacity: 0, x: 16 }}
+      animate={{ opacity: 1, x: 0 }}
+      transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+      style={{
+        position: 'absolute',
+        bottom: 24,
+        right: 20,
+        width: 240,
+        zIndex: 30,
+      }}
+    >
       <div className="panel" style={{
         padding: '10px 14px',
         borderColor: '#F0C0C0',
@@ -117,6 +128,6 @@ export function ConflictBanner() {
           </div>
         </div>
       </div>
-    </div>
+    </motion.div>
   )
 }

@@ -10,6 +10,9 @@ import { Platform } from './Platform'
 import { AgentStations } from './AgentStations'
 import { RouteLines } from './RouteLines'
 import { HandoffPackets } from './HandoffPackets'
+import { Cafe } from './Cafe'
+import { Crew } from './Crew'
+import { LabDecor } from './LabDecor'
 
 // ─────────────────────────────────────────────
 // CameraRig — sets up orthographic camera
@@ -80,6 +83,15 @@ function Lights() {
         intensity={0.3}
         color="#EEF0FF"
       />
+
+      {/* Warm pendant glow over the Chai Corner */}
+      <pointLight
+        position={[3.6, 2.2, 0]}
+        intensity={9}
+        distance={5.5}
+        decay={2}
+        color="#FFD6A0"
+      />
     </>
   )
 }
@@ -109,8 +121,11 @@ export function Scene() {
       <CameraRig />
       <Lights />
       <Platform />
+      <LabDecor />
+      <Cafe />
       <RouteLines />
       <AgentStations />
+      <Crew />
       <HandoffPackets />
     </Canvas>
   )

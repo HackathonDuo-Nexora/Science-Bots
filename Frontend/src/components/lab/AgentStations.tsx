@@ -1,22 +1,19 @@
 // ============================================================
-// AgentStations — places all 5 stations on the platform
-// Reads agent state from Zustand store.
+// AgentStations — places all 5 station desks on the platform
+// Crew members are free-moving actors rendered by Crew.tsx.
 // Positions are fixed; layout mirrors the planning doc.
 // ============================================================
 
-import { useScienceBotsStore } from '@/store/useScienceBotsStore'
 import type { AgentId } from '@/types'
 import { Station } from './Station'
 import { STATION_POSITIONS } from './labConstants'
 
 export function AgentStations() {
-  const agents = useScienceBotsStore((s) => s.agents)
-
   return (
     <group>
       {(Object.keys(STATION_POSITIONS) as AgentId[]).map((agentId) => (
         <group key={agentId} position={STATION_POSITIONS[agentId]}>
-          <Station agentId={agentId} state={agents[agentId]} />
+          <Station agentId={agentId} />
         </group>
       ))}
     </group>

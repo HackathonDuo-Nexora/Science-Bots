@@ -5,6 +5,7 @@
 // ============================================================
 
 import { useEffect, useRef, useState } from 'react'
+import { motion } from 'framer-motion'
 import { useScienceBotsStore } from '@/store/useScienceBotsStore'
 import type { Claim, FinalPaper, PaperQuality, Source } from '@/types'
 import {
@@ -28,13 +29,18 @@ function PaperBadge() {
   if (!finalPaper) return null
 
   return (
-    <div style={{
-      position: 'absolute',
-      bottom: 24,
-      left: '50%',
-      transform: 'translateX(-50%)',
-      zIndex: 50,
-    }}>
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.45, ease: 'easeOut' }}
+      style={{
+        position: 'absolute',
+        bottom: 24,
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: 50,
+      }}
+    >
       <button
         id="paper-ready-badge"
         onClick={() => setShowPaperViewer(true)}
@@ -71,7 +77,7 @@ function PaperBadge() {
         }} />
         MANUSCRIPT READY — VIEW
       </button>
-    </div>
+    </motion.div>
   )
 }
 

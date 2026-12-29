@@ -191,8 +191,28 @@ export function StartScreen({ onStart, onOpenSession, onResumeLast }: StartScree
               marginTop: 5,
               lineHeight: 1.45,
             }}>
-              Retrieves real scholarly literature from OpenAlex / Crossref, verifies claims,
-              drafts a grounded manuscript and audits it for citation integrity and originality.
+              Five agents are sipping chai at the Chai Corner. Give them a question —
+              they&rsquo;ll retrieve real scholarly literature from OpenAlex / Crossref, verify claims,
+              draft a grounded manuscript and audit it for citation integrity and originality.
+            </div>
+
+            <div style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              marginTop: 10,
+              padding: '3px 10px',
+              borderRadius: 20,
+              background: '#FFF5E6',
+              border: '1px solid #EFDBC0',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 9,
+              fontWeight: 600,
+              letterSpacing: '0.04em',
+              color: '#8A5A2B',
+            }}>
+              <span aria-hidden="true">☕</span>
+              Chai Corner is open · 5 agents on break
             </div>
           </div>
 

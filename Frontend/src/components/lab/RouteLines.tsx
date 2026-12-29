@@ -15,7 +15,7 @@ import {
   packetColor,
 } from './labConstants'
 
-const FLOOR_Y = 0.285 // just above platform surface
+const FLOOR_Y = 0.292 // just above platform surface + rugs
 
 function routeActiveColor(routeId: RouteId, handoffs: HandoffPacketState[]): string | null {
   for (const h of handoffs) {

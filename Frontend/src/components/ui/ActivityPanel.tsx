@@ -5,6 +5,7 @@
 // ============================================================
 
 import { useState } from 'react'
+import { motion } from 'framer-motion'
 import { useScienceBotsStore } from '@/store/useScienceBotsStore'
 import type { ResearchEvent } from '@/types'
 import {
@@ -54,14 +55,19 @@ function EventRow({ event }: EventRowProps) {
   const isFinal     = event.type === 'paper_final'
 
   return (
-    <div style={{
-      display: 'flex',
-      alignItems: 'flex-start',
-      gap: 8,
-      padding: '7px 0',
-      borderBottom: '1px solid var(--border-soft)',
-      opacity: 1,
-    }}>
+    <motion.div
+      initial={{ opacity: 0, x: -6 }}
+      animate={{ opacity: 1, x: 0 }}
+      transition={{ duration: 0.25, ease: 'easeOut' }}
+      style={{
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 8,
+        padding: '7px 0',
+        borderBottom: '1px solid var(--border-soft)',
+        opacity: 1,
+      }}
+    >
       {/* Icon */}
       <div style={{
         width: 18,
@@ -110,7 +116,7 @@ function EventRow({ event }: EventRowProps) {
           {event.message}
         </div>
       </div>
-    </div>
+    </motion.div>
   )
 }
 
@@ -125,15 +131,21 @@ export function ActivityPanel() {
   const hasMore = events.length > 8
 
   return (
-    <div className="activity-panel" style={{
-      position: 'absolute',
-      top: 20,
-      right: 20,
-      width: expanded ? 300 : 248,
-      zIndex: 30,
-      maxWidth: 'calc(100vw - 40px)',
-      transition: 'width 0.15s ease',
-    }}>
+    <motion.div
+      className="activity-panel"
+      initial={{ opacity: 0, x: 16 }}
+      animate={{ opacity: 1, x: 0 }}
+      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+      style={{
+        position: 'absolute',
+        top: 20,
+        right: 20,
+        width: expanded ? 300 : 248,
+        zIndex: 30,
+        maxWidth: 'calc(100vw - 40px)',
+        transition: 'width 0.15s ease',
+      }}
+    >
       <div className="panel" style={{ padding: '10px 14px' }}>
         {/* Header */}
         <div style={{
@@ -200,6 +212,6 @@ export function ActivityPanel() {
           )}
         </div>
       </div>
-    </div>
+    </motion.div>
   )
 }

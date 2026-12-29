@@ -1,122 +1,15 @@
 // ============================================================
-// Station — one agent's workstation
-// Contains desk/console, agent props, worker, animated ring,
-// conflict marker, and floating label.
-// All visual state comes from the AgentState passed in from
-// the Zustand store via AgentStations.
+// Station — one agent's workstation (desk / console + props)
+// The live crew members, status rings, conflict markers and
+// floating labels are rendered by Crew so they can move around
+// the lab (desks ↔ Chai Corner) independently of the furniture.
 // ============================================================
 
-import { useRef } from 'react'
-import { useFrame } from '@react-three/fiber'
-import type { Group, Mesh, MeshBasicMaterial } from 'three'
-import { Html, RoundedBox } from '@react-three/drei'
-import type { AgentId, AgentState, AgentStatus } from '@/types'
-import { Worker } from './Worker'
-import { statusColor } from './labConstants'
-import { useScienceBotsStore } from '@/store/useScienceBotsStore'
+import { RoundedBox } from '@react-three/drei'
+import type { AgentId } from '@/types'
+import { DESK_SHADE, STATION_TINTS } from './labConstants'
 
-// ─────────────────────────────────────────────
-// Design tokens
-// ─────────────────────────────────────────────
-
-export const STATION_TINTS: Record<AgentId, string> = {
-  researcher:   '#CFE0FF',
-  analyzer:     '#D9F2E6',
-  writer:       '#FFE7C2',
-  reviewer:     '#F4D3E4',
-  orchestrator: '#E1E1F5',
-}
-
-const DESK_SHADE: Record<AgentId, string> = {
-  researcher:   '#B8CDEE',
-  analyzer:     '#BEDFCC',
-  writer:       '#EDD4A8',
-  reviewer:     '#E0BFCF',
-  orchestrator: '#C8C8E4',
-}
-
-// ─────────────────────────────────────────────
-// Animated status ring beneath worker
-// ─────────────────────────────────────────────
-
-function AnimatedRing({
-  status,
-  position,
-}: {
-  status: AgentStatus
-  position: [number, number, number]
-}) {
-  const ref   = useRef<Mesh>(null)
-  const color = statusColor(status)
-
-  useFrame(({ clock }) => {
-    if (!ref.current) return
-    const mat = ref.current.material as MeshBasicMaterial
-    const t   = clock.elapsedTime
-
-    switch (status) {
-      case 'working':
-        mat.opacity = 0.22 + Math.sin(t * 3.5) * 0.18
-        break
-      case 'tool_calling':
-        mat.opacity = 0.26 + Math.sin(t * 5.2) * 0.22
-        break
-      case 'verifying':
-        mat.opacity = 0.24 + Math.sin(t * 2.0) * 0.14
-        break
-      case 'waiting':
-        mat.opacity = 0.16 + Math.sin(t * 1.2) * 0.08
-        break
-      case 'needs_research':
-      case 'error':
-        mat.opacity = 0.32 + Math.sin(t * 5.8) * 0.30
-        break
-      case 'completed':
-        mat.opacity = 0.42
-        break
-      default: // idle
-        mat.opacity = 0.12
-    }
-  })
-
-  return (
-    <mesh ref={ref} position={position} rotation={[-Math.PI / 2, 0, 0]}>
-      <ringGeometry args={[0.19, 0.27, 20]} />
-      <meshBasicMaterial color={color} transparent opacity={0.12} />
-    </mesh>
-  )
-}
-
-// ─────────────────────────────────────────────
-// Conflict / error marker — floating octahedron
-// Only mounts when status is needs_research or error
-// ─────────────────────────────────────────────
-
-function ConflictMarker({ active }: { active: boolean }) {
-  const ref = useRef<Group>(null)
-
-  useFrame(({ clock }) => {
-    if (!ref.current) return
-    const t = clock.elapsedTime
-    ref.current.position.y = 1.18 + Math.sin(t * 4.2) * 0.07
-    ref.current.rotation.y = t * 1.8
-  })
-
-  if (!active) return null
-
-  return (
-    <group ref={ref} position={[0, 1.18, 0]}>
-      <mesh castShadow>
-        <octahedronGeometry args={[0.13, 0]} />
-        <meshLambertMaterial
-          color="#E5484D"
-          emissive="#CC1010"
-          emissiveIntensity={0.38}
-        />
-      </mesh>
-    </group>
-  )
-}
+export { DESK_SHADE, STATION_TINTS } from './labConstants'
 
 // ─────────────────────────────────────────────
 // Desk sub-components
@@ -328,101 +221,17 @@ function ReviewerProps({ tint }: { tint: string }) {
 }
 
 // ─────────────────────────────────────────────
-// Floating label
-// ─────────────────────────────────────────────
-
-function AgentLabel({
-  agentId,
-  state,
-  yOffset,
-}: {
-  agentId: AgentId
-  state: AgentState
-  yOffset: number
-}) {
-  const phase      = useScienceBotsStore((s) => s.phase)
-  const dot        = statusColor(state.status)
-  const showPaperViewer = useScienceBotsStore((s) => s.showPaperViewer)
-  const isAlert    = state.status === 'needs_research' || state.status === 'error'
-  const isComplete = state.status === 'completed'
-
-  // Hide floating HTML labels during start phase or when the final paper modal is open
-  if (phase === 'start' || showPaperViewer) return null
-  return (
-    <Html
-      position={[0, yOffset, 0]}
-      center
-      zIndexRange={[10, 0]}
-      style={{ pointerEvents: 'none', userSelect: 'none' }}
-    >
-      <div
-        style={{
-          background: 'rgba(255,255,255,0.95)',
-          border: `1px solid ${isAlert ? '#F8C0C0' : isComplete ? '#B8E8C8' : '#EAE6DC'}`,
-          borderRadius: 6,
-          padding: '4px 8px 3px',
-          fontFamily: '"Geist Mono", "Courier New", monospace',
-          boxShadow: isAlert
-            ? '0 2px 10px rgba(229,72,77,0.18)'
-            : '0 2px 8px rgba(0,0,0,0.07)',
-          width: 122,
-          maxWidth: 122,
-          boxSizing: 'border-box',
-          backdropFilter: 'blur(4px)',
-          textAlign: 'left',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 2 }}>
-          <span
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: '50%',
-              background: dot,
-              display: 'inline-block',
-              flexShrink: 0,
-              boxShadow: state.status !== 'idle' ? `0 0 5px ${dot}99` : 'none',
-            }}
-          />
-          <span style={{ fontSize: 9.5, fontWeight: 700, color: '#14161A', letterSpacing: '0.08em' }}>
-            {agentId.toUpperCase()}
-          </span>
-        </div>
-        <div
-          style={{
-            fontSize: 8.5,
-            color: isAlert ? '#B91C1C' : isComplete ? '#166534' : 'var(--dash-text-muted)',
-            letterSpacing: '0.03em',
-            paddingLeft: 11,
-            fontWeight: isAlert || isComplete ? 600 : 400,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-          title={state.statusLine}
-        >
-          {isAlert ? '⚑ ' : ''}{state.statusLine}
-        </div>
-      </div>
-    </Html>
-  )
-}
-
-// ─────────────────────────────────────────────
-// Station
+// Station — desk furniture only (crew lives in Crew.tsx)
 // ─────────────────────────────────────────────
 
 interface StationProps {
   agentId: AgentId
-  state:   AgentState
 }
 
-export function Station({ agentId, state }: StationProps) {
-  const tint         = STATION_TINTS[agentId]
-  const shade        = DESK_SHADE[agentId]
-  const isOrch       = agentId === 'orchestrator'
-  const isAlert      = state.status === 'needs_research' || state.status === 'error'
-  const workerPos: [number, number, number] = isOrch ? [0.78, 0, 0.42] : [0, 0, 0.38]
+export function Station({ agentId }: StationProps) {
+  const tint   = STATION_TINTS[agentId]
+  const shade  = DESK_SHADE[agentId]
+  const isOrch = agentId === 'orchestrator'
 
   return (
     <group>
@@ -438,27 +247,6 @@ export function Station({ agentId, state }: StationProps) {
       {agentId === 'analyzer'   && <AnalyzerProps   tint={tint} />}
       {agentId === 'writer'     && <WriterProps      tint={tint} />}
       {agentId === 'reviewer'   && <ReviewerProps    tint={tint} />}
-
-      {/* Worker */}
-      <group position={workerPos}>
-        <Worker color={tint} status={state.status} />
-      </group>
-
-      {/* Animated status ring */}
-      <AnimatedRing
-        status={state.status}
-        position={[workerPos[0], 0.005, workerPos[2]]}
-      />
-
-      {/* Conflict / error marker */}
-      <ConflictMarker active={isAlert} />
-
-      {/* Floating label */}
-      <AgentLabel
-        agentId={agentId}
-        state={state}
-        yOffset={isOrch ? 1.52 : 1.42}
-      />
     </group>
   )
 }

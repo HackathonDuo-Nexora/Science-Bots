@@ -121,8 +121,9 @@ export function LaunchScreen({ onLaunch }: LaunchScreenProps) {
             </h1>
 
             <p className="launch-hero-description">
-              Five specialized AI agents discover academic sources, analyze claims,
-              and turn evidence into structured research papers.
+              Five specialized AI agents discover real academic sources, verify claims,
+              and turn evidence into structured papers. Between tasks, you&rsquo;ll find
+              them sipping chai at the Chai Corner.
             </p>
 
             <div className="launch-cta-block">
@@ -141,7 +142,7 @@ export function LaunchScreen({ onLaunch }: LaunchScreenProps) {
 
               <div className="launch-reassurance">
                 <ShieldCheck size={14} className="reassurance-icon" />
-                <span>No setup required · Real-time academic consensus</span>
+                <span>No setup required · Real literature, chai on standby</span>
               </div>
             </div>
           </motion.div>
