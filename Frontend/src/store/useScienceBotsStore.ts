@@ -21,9 +21,21 @@ import type {
   HandoffPacketState,
   ResearchEvent,
   RouteId,
+  Source,
 } from '@/types'
 import { AGENT_IDS, getRouteId } from '@/types'
 import { computeMissionProgress } from '@/missionProgress'
+import { saveLastSession } from '@/utils/sessionPersistence'
+
+export interface HydratedSession {
+  topic: string
+  sources: Source[]
+  claims: Claim[]
+  events: ResearchEvent[]
+  finalPaper: FinalPaper | null
+  startedAt?: number | null
+  openViewer?: boolean
+}
 
 // ─────────────────────────────────────────────
 // Store shape
@@ -56,7 +68,12 @@ export interface ScienceBotsStore {
   phase: AppPhase
   topic: string
   progress: number
-  isDemo: boolean
+  /** Citation style requested for the active mission (ieee/apa/acm/springer) */
+  citationStyle: string
+  /** Epoch ms when the current mission started (for elapsed timer) */
+  missionStartedAt: number | null
+  /** Last error message from the backend, when phase === 'error' */
+  errorMessage: string | null
 
   // ── Agent states ───────────────────────────
   agents: Record<AgentId, AgentState>
@@ -70,6 +87,10 @@ export interface ScienceBotsStore {
   /** In-flight handoff packets */
   handoffs: HandoffPacketState[]
 
+  // ── Sources ───────────────────────────────
+  /** Sources discovered so far (live from events, or paper sources) */
+  sources: Source[]
+
   // ── Claims ────────────────────────────────
   claims: Claim[]
   selectedClaimId: string | null
@@ -81,7 +102,13 @@ export interface ScienceBotsStore {
   // ── Actions ───────────────────────────────
 
   /** Set mission topic and transition to loading phase. */
-  startMission: (topic: string, demo?: boolean) => void
+  startMission: (topic: string, citationStyle?: string) => void
+
+  /** Cooperatively stop the current mission (optimistic UI state). */
+  cancelMission: () => void
+
+  /** Load a completed/historical session into the store. */
+  hydrateSession: (session: HydratedSession) => void
 
   /**
    * Single entry point for all incoming events.
@@ -134,8 +161,15 @@ function mergeClaim(existing: Claim, incoming: Claim): Claim {
     sourceIds: incoming.sourceIds.length > 0 ? incoming.sourceIds : existing.sourceIds,
     evidenceIds: incoming.evidenceIds.length > 0 ? incoming.evidenceIds : existing.evidenceIds,
     confidence: incoming.confidence ?? existing.confidence,
+    summary: incoming.summary ?? existing.summary,
     conflictingSourceIds: incoming.conflictingSourceIds ?? existing.conflictingSourceIds,
   }
+}
+
+function upsertSource(existing: Source[], incoming: Source): Source[] {
+  const index = existing.findIndex((s) => s.id === incoming.id)
+  if (index === -1) return [...existing, incoming]
+  return existing.map((s, i) => (i === index ? { ...s, ...incoming } : s))
 }
 
 // ─────────────────────────────────────────────
@@ -147,32 +181,90 @@ export const useScienceBotsStore = create<ScienceBotsStore>((set, get) => ({
   phase: 'start',
   topic: '',
   progress: 0,
-  isDemo: false,
+  citationStyle: 'ieee',
+  missionStartedAt: null,
+  errorMessage: null,
   agents: makeDefaultAgents(),
   events: [],
   activeRoutes: [],
   handoffs: [],
+  sources: [],
   claims: [],
   selectedClaimId: null,
   finalPaper: null,
   showPaperViewer: false,
 
   // ── startMission ──────────────────────────
-  startMission: (topic, demo = false) => {
+  startMission: (topic, citationStyle = 'ieee') => {
     clearRouteTimers()
     set({
       phase: 'loading',
       topic,
-      isDemo: demo,
+      citationStyle,
       progress: 0,
+      missionStartedAt: Date.now(),
+      errorMessage: null,
       agents: makeDefaultAgents(),
       events: [],
       activeRoutes: [],
       handoffs: [],
+      sources: [],
       claims: [],
       selectedClaimId: null,
       finalPaper: null,
       showPaperViewer: false,
+    })
+  },
+
+  // ── cancelMission ─────────────────────────
+  cancelMission: () => {
+    const phase = get().phase
+    if (phase === 'start' || phase === 'completed' || phase === 'error' || phase === 'disconnected' || phase === 'cancelled') {
+      return
+    }
+    clearRouteTimers()
+    set((s) => ({
+      phase: 'cancelled',
+      activeRoutes: [],
+      handoffs: [],
+      agents: Object.fromEntries(
+        AGENT_IDS.map((id) => [
+          id,
+          {
+            ...s.agents[id],
+            status: 'idle' as AgentStatus,
+            statusLine: s.agents[id].status === 'completed' ? 'COMPLETED' : 'STOPPED',
+            isActive: false,
+          },
+        ])
+      ) as Record<AgentId, AgentState>,
+    }))
+  },
+
+  // ── hydrateSession ────────────────────────
+  hydrateSession: (session) => {
+    clearRouteTimers()
+    const phase: AppPhase = session.finalPaper ? 'completed' : 'active'
+    set({
+      phase,
+      topic: session.topic,
+      progress: session.finalPaper ? 100 : 0,
+      citationStyle: session.finalPaper?.citationStyle
+        || session.finalPaper?.metadata?.citationStyle
+        || 'ieee',
+      missionStartedAt: session.startedAt ?? null,
+      errorMessage: null,
+      agents: makeDefaultAgents(),
+      events: session.events.slice(0, MAX_EVENTS),
+      activeRoutes: [],
+      handoffs: [],
+      sources: session.finalPaper?.sources ?? session.sources,
+      claims: session.finalPaper?.claims && session.finalPaper.claims.length > 0
+        ? session.finalPaper.claims
+        : session.claims,
+      selectedClaimId: null,
+      finalPaper: session.finalPaper,
+      showPaperViewer: Boolean(session.finalPaper && session.openViewer !== false),
     })
   },
 
@@ -181,14 +273,26 @@ export const useScienceBotsStore = create<ScienceBotsStore>((set, get) => ({
     const store = get()
     const phase = store.phase
 
-    // Ignore events after reset or terminal connection failure
-    if (phase === 'start' || phase === 'disconnected') return
+    // Ignore events after reset, cancellation, or terminal connection failure
+    if (phase === 'start' || phase === 'disconnected' || phase === 'cancelled') return
     if (phase === 'error' && event.type !== 'error') return
 
+    // Cancellation event from backend (agent_update with payload.cancelled)
+    if (event.payload?.cancelled) {
+      get().cancelMission()
+      set((s) => ({ events: [event, ...s.events].slice(0, MAX_EVENTS) }))
+      return
+    }
+
     if (event.type === 'error') {
-      set({ phase: 'error' })
+      set({ phase: 'error', errorMessage: event.message || 'An error occurred during research.' })
     } else if (phase === 'loading') {
       set({ phase: 'active' })
+    }
+
+    // Citation style reported by the backend at session start
+    if (event.payload?.citationStyle) {
+      set({ citationStyle: event.payload.citationStyle })
     }
 
     // 1. Append to event log (newest first, cap at MAX_EVENTS)
@@ -245,7 +349,15 @@ export const useScienceBotsStore = create<ScienceBotsStore>((set, get) => ({
       }))
     }
 
-    // 5. Claim updates
+    // 5. Source updates (live, before the paper is generated)
+    if (event.payload?.source) {
+      const incoming = event.payload.source
+      set((s) => ({
+        sources: upsertSource(s.sources, incoming),
+      }))
+    }
+
+    // 6. Claim updates
     if (event.payload?.claim) {
       const incoming = event.payload.claim
       set((s) => {
@@ -263,14 +375,67 @@ export const useScienceBotsStore = create<ScienceBotsStore>((set, get) => ({
       // The claim update above handles the status; orchestrator reacts via next events
     }
 
-    // 7. Final paper
+    // 8. Final paper
     if (event.type === 'paper_final' && event.payload?.paper) {
-      set({ finalPaper: event.payload.paper, phase: 'completed', progress: 100 })
+      const paper = event.payload.paper
+      const stateBefore = get()
+      set((s) => {
+        const paperClaims = paper.claims ?? []
+        let claims = s.claims
+        if (paperClaims.length > 0) {
+          const merged = new Map<string, Claim>()
+          for (const c of s.claims) merged.set(c.id, c)
+          for (const c of paperClaims) {
+            const existing = merged.get(c.id)
+            merged.set(c.id, existing ? mergeClaim(existing, c) : c)
+          }
+          claims = Array.from(merged.values())
+        }
+        const completedLines: Record<AgentId, string> = {
+          orchestrator: 'MISSION COMPLETE',
+          researcher: 'RESEARCH COMPLETE',
+          analyzer: 'ANALYSIS COMPLETE',
+          writer: 'PAPER WRITTEN',
+          reviewer: 'APPROVED',
+        }
+        return {
+          finalPaper: paper,
+          claims,
+          sources: paper.sources.length > 0 ? paper.sources : s.sources,
+          citationStyle: paper.citationStyle || paper.metadata?.citationStyle || s.citationStyle,
+          selectedClaimId: s.selectedClaimId ?? (claims.length > 0 ? claims[claims.length - 1].id : null),
+          agents: Object.fromEntries(
+            AGENT_IDS.map((id) => [
+              id,
+              s.agents[id]?.status === 'error'
+                ? s.agents[id]
+                : {
+                    ...s.agents[id],
+                    status: 'completed' as AgentStatus,
+                    statusLine: completedLines[id],
+                    isActive: false,
+                  },
+            ])
+          ) as Record<AgentId, AgentState>,
+          phase: 'completed',
+          progress: 100,
+          errorMessage: null,
+        }
+      })
+
+      const after = get()
+      saveLastSession({
+        topic: after.topic || stateBefore.topic,
+        finalPaper: paper,
+        claims: after.claims,
+        sources: after.sources,
+        events: after.events,
+      })
     }
 
-    // 8. Error
+    // 9. Error
     if (event.type === 'error') {
-      set({ phase: 'error' })
+      set({ phase: 'error', errorMessage: event.message || 'An error occurred during research.' })
     }
   },
 
@@ -325,11 +490,14 @@ export const useScienceBotsStore = create<ScienceBotsStore>((set, get) => ({
       phase: 'start',
       topic: '',
       progress: 0,
-      isDemo: false,
+      citationStyle: 'ieee',
+      missionStartedAt: null,
+      errorMessage: null,
       agents: makeDefaultAgents(),
       events: [],
       activeRoutes: [],
       handoffs: [],
+      sources: [],
       claims: [],
       selectedClaimId: null,
       finalPaper: null,

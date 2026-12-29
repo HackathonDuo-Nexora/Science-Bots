@@ -1,7 +1,6 @@
 // ============================================================
 // SCIENCE BOTS — Core TypeScript Types
 // All types that flow through the event/store layer.
-// The backend teammate must conform to this contract.
 // ============================================================
 
 // ─────────────────────────────────────────────
@@ -21,6 +20,26 @@ export const AGENT_IDS: AgentId[] = [
   'analyzer',
   'writer',
   'reviewer',
+]
+
+// ─────────────────────────────────────────────
+// Citation styles
+// ─────────────────────────────────────────────
+
+export type CitationStyle = 'ieee' | 'apa' | 'acm' | 'springer'
+
+export interface CitationStyleOption {
+  id: CitationStyle
+  label: string
+  inline: 'numeric' | 'author-year'
+  description: string
+}
+
+export const CITATION_STYLES: CitationStyleOption[] = [
+  { id: 'ieee', label: 'IEEE', inline: 'numeric', description: 'Numbered [1] citations, IEEE reference format' },
+  { id: 'apa', label: 'APA 7', inline: 'author-year', description: 'Author–year citations (Author, Year), APA 7 references' },
+  { id: 'acm', label: 'ACM', inline: 'numeric', description: 'Numbered [1] citations, ACM reference format' },
+  { id: 'springer', label: 'Springer', inline: 'numeric', description: 'Numbered [1] citations, Springer Nature format' },
 ]
 
 // ─────────────────────────────────────────────
@@ -93,6 +112,15 @@ export interface EventPayload {
   paper?: FinalPaper
   /** For claim events */
   claim?: Claim
+  /** For evidence_found events — full source metadata */
+  source?: Source
+  /** True when the mission was cancelled */
+  cancelled?: boolean
+  /** Backend research mode reported at session start */
+  mode?: string
+  /** Citation style reported at session start */
+  citationStyle?: string
+  citationStyleLabel?: string
 }
 
 // ─────────────────────────────────────────────
@@ -111,8 +139,25 @@ export interface Source {
   url?: string
   /** Short excerpt or quote */
   excerpt?: string
+  /** Full abstract retrieved from the scholarly database */
+  abstract?: string
   /** Whether this source supports or contradicts the claim */
   stance?: 'supports' | 'contradicts' | 'neutral'
+  /** Scholarly metadata when supplied by the backend */
+  authors?: string[]
+  year?: number | string | null
+  venue?: string | null
+  domain?: string
+  sourceType?: string
+  publicationType?: string
+  volume?: string | null
+  issue?: string | null
+  firstPage?: string | null
+  lastPage?: string | null
+  relevance?: number
+  citedBy?: number
+  doi?: string | null
+  language?: string | null
 }
 
 export interface Evidence {
@@ -133,6 +178,8 @@ export interface Claim {
   conflictingSourceIds?: string[]
   /** Backend confidence 0–1 when supplied */
   confidence?: number
+  /** Short evidence assessment supplied by the analyzer */
+  summary?: string
 }
 
 export interface VerificationResult {
@@ -144,12 +191,117 @@ export interface VerificationResult {
 }
 
 // ─────────────────────────────────────────────
+// Scholarly integrity audit (Reviewer agent)
+// ─────────────────────────────────────────────
+
+export interface PaperQuality {
+  overallScore: number
+  status: 'excellent' | 'good' | 'fair' | 'needs_revision' | string
+  grounded: boolean
+  generatedAt?: string
+  citationStyle?: string
+  scores: {
+    overall: number
+    grounding: number
+    citations: number
+    originality: number
+    writingStyle: number
+    sourceQuality: number
+  }
+  citations: {
+    citationStyle?: string
+    totalSources: number
+    citedSources: number
+    uncitedSources: string[]
+    invalidCitations: string[]
+    citationCoverage: number
+    paragraphCoverage: number
+    totalCitations: number
+  }
+  grounding: {
+    supportedClaims: number
+    supportedClaimsCited: number
+    claimGrounding: number
+    numericTokens: number
+    ungroundedNumbers: string[]
+    numericGrounding: number
+    groundingScore: number
+  }
+  originality: {
+    ngramSize: number
+    matchedNgrams: number
+    totalNgrams: number
+    overlapRatio: number
+    longestMatchWords: number
+    verbatimPassages: Array<{ words: number; excerpt: string }>
+  }
+  writingStyle: {
+    wordCount: number
+    sentenceCount: number
+    avgSentenceLength: number
+    sentenceLengthStdDev: number
+    lexicalDiversity: number
+    clicheCount: number
+    clicheHits: Array<{ phrase: string; count: number }>
+    bulletLines: number
+    bulletRatio: number
+    passiveRatio: number
+    styleScore: number
+    issues: string[]
+  }
+  sourceQuality: {
+    sourceCount: number
+    peerReviewedCount: number
+    peerReviewedShare: number
+    recentCount: number
+    recentShare: number
+    withDoiCount: number
+    withAbstractCount: number
+    metadataCompleteness: number
+    sourceQualityScore: number
+  }
+  issues: string[]
+  recommendations?: string[]
+}
+
+// ─────────────────────────────────────────────
 // Final paper
 // ─────────────────────────────────────────────
 
 export interface PaperSection {
   title: string
   content: string
+}
+
+export interface PaperReferenceEntry {
+  number: number
+  id?: string
+  text: string
+  label?: string
+}
+
+export interface PaperMetadata {
+  generatedAt?: string
+  topic?: string
+  sourceCount?: number
+  claimCount?: number
+  isRevised?: boolean
+  citationStyle?: string
+  citationStyleLabel?: string
+  wordCount?: number
+  databases?: string[]
+  searchQuery?: string
+  retrievedCount?: number
+  includedCount?: number
+  paperType?: string
+  citationsRemoved?: string[]
+  revisionNote?: string | null
+  deterministic?: boolean
+  agentSystem?: string
+  authors?: string[]
+  affiliations?: string[]
+  keywords?: string[]
+  [key: string]: unknown
 }
 
 export interface FinalPaper {
@@ -161,6 +313,43 @@ export interface FinalPaper {
   citations: Record<string, string> // e.g. { "1": "src_abc" }
   sources: Source[]
   generatedAt: string // ISO-8601
+  /** Verbatim claims with their verification outcomes */
+  claims?: Claim[]
+  /** True when reviewer feedback was incorporated */
+  isRevised?: boolean
+  keywords?: string[]
+  authors?: string[]
+  affiliations?: string[]
+  citationStyle?: CitationStyle | string
+  citationStyleLabel?: string
+  references?: string[]
+  referenceEntries?: PaperReferenceEntry[]
+  quality?: PaperQuality
+  metadata?: PaperMetadata
+}
+
+// ─────────────────────────────────────────────
+// Session history
+// ─────────────────────────────────────────────
+
+export interface SessionSummary {
+  id: string
+  topic: string
+  status: 'starting' | 'running' | 'completed' | 'error' | 'cancelled' | string
+  progress?: number
+  mode?: string | null
+  currentAgent?: string | null
+  sourceCount: number
+  claimCount: number
+  supportedClaimCount?: number
+  hasPaper: boolean
+  error?: string | null
+  style?: string | null
+  citationStyle?: string | null
+  qualityScore?: number | null
+  createdAt: string
+  updatedAt: string
+  completedAt?: string | null
 }
 
 // ─────────────────────────────────────────────
@@ -219,3 +408,4 @@ export type AppPhase =
   | 'completed'
   | 'error'
   | 'disconnected'
+  | 'cancelled'

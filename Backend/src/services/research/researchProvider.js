@@ -1,111 +1,67 @@
 /**
  * researchProvider.js
  *
- * Provider selector for the Researcher agent.
+ * Provider selector for the Researcher agent — strictly real scholarly
+ * literature retrieval (OpenAlex with Crossref failover).
  *
- * Reads configuration from environment:
- *   RESEARCH_MODE:
- *     demo  — use demoResearchProvider (deterministic demo data)
- *     real  — use realResearchProvider (OpenAlex scholarly search)
- *   RESEARCH_FALLBACK_TO_DEMO:
- *     true (default) — fall back to demo if real search encounters errors
- *     false          — return empty/no fallback on real search error
+ * Demo/synthetic data has been removed from the product. There is no fallback
+ * to demo content: if real retrieval fails the provider reports an honest
+ * error and the workflow fails the session cleanly.
  *
- * Interface exported:
- *   search({ topic, existingSources, pass }) → Promise<{ sources: [], claims: [], usedFallback?: boolean }>
- *   getResearchMode() → 'demo' | 'real'
- *   shouldFallbackToDemo() → boolean
- *
- * The engine always calls this module — never a specific provider directly.
+ * Interface:
+ *   search({ topic, existingSources, pass }) →
+ *     Promise<{ sources, claims, mode: 'real', databases, error? }>
+ *   getResearchMode() → 'real'
  */
 
-import { search as demoSearch } from './demoResearchProvider.js';
 import { search as realSearch } from './realResearchProvider.js';
 
 /**
- * Get current configured research mode.
- * Evaluated per-call so runtime or environment updates take effect immediately.
- * @returns {'demo' | 'real' | string}
+ * Science Bots always runs in real research mode.
+ * @returns {'real'}
  */
 export function getResearchMode() {
-  return (process.env.RESEARCH_MODE ?? 'demo').trim().toLowerCase();
+  return 'real';
 }
 
 /**
- * Determine if fallback to demo provider is enabled when real search fails.
- * Defaults to true for resilience.
- * @returns {boolean}
+ * Demo fallback has been removed; retained as an always-false helper so any
+ * external caller checking it receives the correct answer.
+ * @returns {false}
  */
 export function shouldFallbackToDemo() {
-  const val = process.env.RESEARCH_FALLBACK_TO_DEMO;
-  if (val === undefined || val === null || val === '') return true;
-  return val.trim().toLowerCase() !== 'false';
+  return false;
 }
 
-console.log(`[ResearchProvider] Initialized. Default Mode: ${getResearchMode()}, Fallback: ${shouldFallbackToDemo()}`);
+console.log('[ResearchProvider] Initialized. Mode: real (OpenAlex + Crossref failover, no demo fallback)');
 
 /**
- * Perform a research search using the configured provider.
- *
- * Safely handles errors and falls back to demo provider if configured,
- * ensuring the Express server never crashes.
+ * Perform a real scholarly literature search.
  *
  * @param {object}   opts
  * @param {string}   opts.topic           - Research topic
  * @param {object[]} opts.existingSources - Already-collected sources (for dedup)
  * @param {string}   opts.pass            - 'initial' | 'supplementary'
- * @returns {Promise<{ sources: object[], claims: object[], usedFallback?: boolean }>}
+ * @returns {Promise<{ sources: object[], claims: object[], mode: 'real', databases: string[], error?: string }>}
  */
-export async function search(opts) {
-  const mode = getResearchMode();
-
-  if (mode === 'demo') {
-    const result = await demoSearch(opts);
-    return { ...result, usedFallback: false, mode: 'demo' };
+export async function search(opts = {}) {
+  try {
+    const result = await realSearch(opts);
+    return {
+      ...result,
+      usedFallback: false,
+      mode: 'real',
+      databases: result.databases || ['OpenAlex'],
+    };
+  } catch (err) {
+    console.warn(`[ResearchProvider] Real literature search failed: ${err.message}`);
+    return {
+      sources: [],
+      claims: [],
+      usedFallback: false,
+      mode: 'real',
+      databases: [],
+      error: err.message,
+    };
   }
-
-  if (mode === 'real') {
-    try {
-      const result = await realSearch(opts);
-      return { ...result, usedFallback: false, mode: 'real' };
-    } catch (err) {
-      console.warn(`[ResearchProvider] Real search provider failed: ${err.message}`);
-
-      if (shouldFallbackToDemo()) {
-        console.warn('[ResearchProvider] RESEARCH_FALLBACK_TO_DEMO=true — falling back safely to demo provider.');
-        try {
-          const fallback = await demoSearch(opts);
-          return {
-            ...fallback,
-            usedFallback: true,
-            mode: 'demo',
-            fallbackReason: err.message,
-          };
-        } catch (fallbackErr) {
-          console.error(`[ResearchProvider] Fallback provider also failed: ${fallbackErr.message}`);
-          return {
-            sources: [],
-            claims: [],
-            usedFallback: true,
-            mode: 'demo',
-            error: fallbackErr.message,
-          };
-        }
-      }
-
-      console.warn('[ResearchProvider] RESEARCH_FALLBACK_TO_DEMO=false — returning empty results.');
-      return {
-        sources: [],
-        claims: [],
-        usedFallback: false,
-        mode: 'real',
-        error: err.message,
-      };
-    }
-  }
-
-  // Unrecognised mode — warn and use demo
-  console.warn(`[ResearchProvider] Unknown RESEARCH_MODE "${mode}" — defaulting to demo.`);
-  const fallback = await demoSearch(opts);
-  return { ...fallback, usedFallback: false, mode: 'demo' };
 }

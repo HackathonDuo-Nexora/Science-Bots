@@ -14,7 +14,7 @@
 
 import { isSourceRelevant } from './research/realResearchProvider.js';
 
-const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite').trim();
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 /**
@@ -304,10 +304,10 @@ function getCandidateModels() {
   const configured = (process.env.GEMINI_MODEL || '').trim();
   const defaults = [
     'gemini-3.1-flash-lite',
-    'gemini-flash-lite-latest',
     'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-3.5-flash',
     'gemini-3.8-flash',
-    'gemini-3-flash-preview',
   ];
   return configured ? [configured, ...defaults.filter((m) => m !== configured)] : defaults;
 }

@@ -8,7 +8,6 @@
 //   3. Event schema translation (backend → frontend types)
 //   4. GET  /api/research/:id/paper  → synthesise paper_final
 //
-// Drop-in replacement for MockEventSource.
 // Zero coupling to any store or component.
 // ============================================================
 
@@ -23,9 +22,13 @@ import {
   type BackendPaper,
   type BackendSessionSource,
 } from './adaptBackendEvent'
+import { API_BASE } from './api'
 
-const rawBase = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000') as string
-const API_BASE = rawBase.trim().replace(/\/+$/, '').replace(/\/api$/, '')
+export interface ResearchStartOptions {
+  style?: string
+  authorName?: string
+  affiliation?: string
+}
 
 export class BackendEventSource implements IEventSource {
   private _es: EventSource | null = null
@@ -33,12 +36,14 @@ export class BackendEventSource implements IEventSource {
   private _completed = false
   private _hasError = false
   private _topic: string
+  private _options: ResearchStartOptions
   private _researchId: string | null = null
   /** Bumped on every stop() so in-flight POST/SSE/paper work is ignored. */
   private _generation = 0
 
-  constructor(topic: string) {
+  constructor(topic: string, options: ResearchStartOptions = {}) {
     this._topic = topic
+    this._options = options
   }
 
   get isRunning(): boolean {
@@ -76,7 +81,12 @@ export class BackendEventSource implements IEventSource {
         const res = await fetch(`${API_BASE}/api/research`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ topic: this._topic }),
+          body: JSON.stringify({
+            topic: this._topic,
+            style: this._options.style,
+            authorName: this._options.authorName,
+            affiliation: this._options.affiliation,
+          }),
         })
 
         if (!res.ok) {
@@ -224,6 +234,9 @@ export class BackendEventSource implements IEventSource {
               payload: {
                 paper: finalPaper,
                 progress: 100,
+                mode: 'real',
+                citationStyle: String(finalPaper.citationStyle || finalPaper.metadata?.citationStyle || 'ieee'),
+                citationStyleLabel: finalPaper.citationStyleLabel,
               },
             }
             onEvent(finalEvent)
@@ -239,7 +252,40 @@ export class BackendEventSource implements IEventSource {
     }
 
     const adapted = adaptEvent(be)
-    if (adapted && this.stillCurrent(generation, researchId)) onEvent(adapted)
+    if (adapted && this.stillCurrent(generation, researchId)) {
+      // Cancellation is a terminal event — close the stream once delivered.
+      if (be.payload?.cancelled === true) {
+        this._hasError = true
+        onEvent(adapted)
+        this._es?.close()
+        this._es = null
+        this._running = false
+        return
+      }
+      onEvent(adapted)
+    }
+  }
+
+  /**
+   * Request cooperative cancellation on the backend for this session.
+   * Resolves to true when the backend accepted the cancellation.
+   */
+  async cancel(): Promise<boolean> {
+    const researchId = this._researchId
+    if (!researchId) return false
+    try {
+      const res = await fetch(`${API_BASE}/api/research/${researchId}/cancel`, {
+        method: 'POST',
+      })
+      if (!res.ok) return false
+      this._hasError = true
+      this._es?.close()
+      this._es = null
+      this._running = false
+      return true
+    } catch {
+      return false
+    }
   }
 
   stop(): void {

@@ -274,9 +274,12 @@ describe('5. Paper & Reviewer Consistency', () => {
     const paper = buildPaper('Agentic AI in Medical Diagnosis', sources, claims, false, false);
 
     assert.equal(paper.metadata.claimCount, 0, 'Supported claim count must be 0 when claim is insufficient');
+    const resultsSection = paper.sections.find((s) => /Results/i.test(s.title));
+    assert.ok(resultsSection, 'Results section must exist');
     assert.ok(
-      paper.findings[0].content.includes('INSUFFICIENT EVIDENCE / UNVERIFIED'),
-      'Finding must indicate INSUFFICIENT EVIDENCE / UNVERIFIED'
+      resultsSection.content.includes('INSUFFICIENT EVIDENCE / UNVERIFIED'),
+      'Results must indicate INSUFFICIENT EVIDENCE / UNVERIFIED'
     );
+    assert.equal(paper.claims[0].status, 'insufficient');
   });
 });

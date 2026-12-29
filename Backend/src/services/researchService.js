@@ -17,6 +17,28 @@ export const RESEARCH_STATUS = {
   RUNNING:   'running',
   COMPLETED: 'completed',
   ERROR:     'error',
+  CANCELLED: 'cancelled',
+};
+
+const TERMINAL_STATUSES = new Set([
+  RESEARCH_STATUS.COMPLETED,
+  RESEARCH_STATUS.ERROR,
+  RESEARCH_STATUS.CANCELLED,
+]);
+
+// Monotonic progress weights per canonical event type (never reaches 100
+// until the session is actually completed with a paper).
+const EVENT_PROGRESS = {
+  research_started:      2,
+  agent_update:          3,
+  handoff:               4,
+  source_found:          10,
+  insufficient_evidence: 8,
+  claim_verified:        10,
+  conflict_detected:     9,
+  revision_required:     9,
+  paper_updated:         16,
+  paper_completed:       100,
 };
 
 /**
@@ -34,16 +56,32 @@ function buildDefaultAgents() {
 /**
  * Create a new research session.
  * @param {string} topic
+ * @param {object} [options]
+ * @param {string} [options.style]        Citation style id (ieee|apa|acm|springer)
+ * @param {string} [options.authorName]   Corresponding author name
+ * @param {string} [options.affiliation]  Author affiliation
  * @returns {object} New research session
  */
-export function createResearch(topic) {
+export function createResearch(topic, options = {}) {
   const id  = generateResearchId();
   const now = new Date().toISOString();
+  const style = typeof options.style === 'string' && options.style.trim()
+    ? options.style.trim().toLowerCase()
+    : 'ieee';
 
   const session = {
     id,
     topic,
     status:       RESEARCH_STATUS.STARTING,
+    progress:     0,
+    mode:         'real',
+    style,
+    options: {
+      style,
+      authorName:  options.authorName  || 'Science Bots Research Team',
+      affiliation: options.affiliation || 'Autonomous Research Laboratory',
+    },
+    error:        null,
     currentAgent: null,
     agents:       buildDefaultAgents(),
     sources:      [],
@@ -52,6 +90,7 @@ export function createResearch(topic) {
     events:       [],
     createdAt:    now,
     updatedAt:    now,
+    completedAt:  null,
   };
 
   sessions.set(id, session);
@@ -77,8 +116,85 @@ export function updateResearch(id, updates) {
   const session = sessions.get(id);
   if (!session) return null;
 
-  Object.assign(session, updates, { updatedAt: new Date().toISOString() });
+  const now = updates.updatedAt ?? new Date().toISOString();
+  Object.assign(session, updates, { updatedAt: now });
+  if (updates.status && TERMINAL_STATUSES.has(updates.status) && !session.completedAt) {
+    session.completedAt = now;
+  }
   return session;
+}
+
+/**
+ * List research sessions, newest/updated first.
+ * Supports optional status filter, topic search and limit.
+ *
+ * @param {object} [opts]
+ * @param {string} [opts.status]
+ * @param {string} [opts.q]
+ * @param {number} [opts.limit]
+ * @returns {object[]}
+ */
+export function listResearch({ status, q, limit } = {}) {
+  let items = [...sessions.values()];
+
+  if (status) {
+    const statuses = String(status).split(',').map((s) => s.trim()).filter(Boolean);
+    items = items.filter((s) => statuses.includes(s.status));
+  }
+  if (q) {
+    const needle = String(q).trim().toLowerCase();
+    items = items.filter((s) => s.topic.toLowerCase().includes(needle));
+  }
+
+  items.sort((a, b) => {
+    const ta = new Date(a.updatedAt).getTime();
+    const tb = new Date(b.updatedAt).getTime();
+    return tb - ta;
+  });
+
+  const parsedLimit = Number.parseInt(limit, 10);
+  const max = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 50;
+  return items.slice(0, max);
+}
+
+/**
+ * Compact summary of a session for history listings.
+ * @param {object} session
+ */
+export function summarizeResearch(session) {
+  return {
+    id:                session.id,
+    topic:             session.topic,
+    status:            session.status,
+    progress:          session.progress ?? 0,
+    mode:              session.mode ?? 'real',
+    style:             session.style ?? 'ieee',
+    citationStyle:     session.paper?.citationStyle ?? session.style ?? 'ieee',
+    qualityScore:      session.paper?.quality?.overallScore ?? null,
+    currentAgent:      session.currentAgent ?? null,
+    sourceCount:       session.sources?.length ?? 0,
+    claimCount:        session.claims?.length ?? 0,
+    supportedClaimCount: (session.claims ?? []).filter((c) => c.status === 'supported').length,
+    hasPaper:          Boolean(session.paper),
+    error:             session.error ?? null,
+    createdAt:         session.createdAt,
+    updatedAt:         session.updatedAt,
+    completedAt:       session.completedAt ?? null,
+  };
+}
+
+/**
+ * Delete a research session.
+ * @param {string} id
+ * @returns {boolean} true if a session was removed
+ */
+export function deleteResearch(id) {
+  return sessions.delete(id);
+}
+
+/** Remove every session (used by tests / admin resets). */
+export function clearAllResearch() {
+  sessions.clear();
 }
 
 /**
@@ -164,6 +280,14 @@ export function appendEvent(researchId, event) {
   if (!session) return null;
 
   session.events.push(event);
+
+  const weight = EVENT_PROGRESS[event?.type] ?? 0;
+  if (event?.type === 'paper_completed') {
+    session.progress = 100;
+  } else if (!TERMINAL_STATUSES.has(session.status)) {
+    session.progress = Math.min(95, (session.progress ?? 0) + weight);
+  }
+
   session.updatedAt = new Date().toISOString();
   return session;
 }

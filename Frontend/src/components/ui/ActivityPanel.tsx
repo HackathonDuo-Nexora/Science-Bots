@@ -4,6 +4,7 @@
 // Driven entirely by the ResearchEvent log.
 // ============================================================
 
+import { useState } from 'react'
 import { useScienceBotsStore } from '@/store/useScienceBotsStore'
 import type { ResearchEvent } from '@/types'
 import {
@@ -114,20 +115,24 @@ function EventRow({ event }: EventRowProps) {
 }
 
 export function ActivityPanel() {
+  const [expanded, setExpanded] = useState(false)
   const events = useScienceBotsStore((s) => s.events)
   const phase  = useScienceBotsStore((s) => s.phase)
 
   if (phase === 'start') return null
 
-  const visible = events.slice(0, 8)
+  const visible = expanded ? events : events.slice(0, 8)
+  const hasMore = events.length > 8
 
   return (
-    <div style={{
+    <div className="activity-panel" style={{
       position: 'absolute',
       top: 20,
       right: 20,
-      width: 248,
+      width: expanded ? 300 : 248,
       zIndex: 30,
+      maxWidth: 'calc(100vw - 40px)',
+      transition: 'width 0.15s ease',
     }}>
       <div className="panel" style={{ padding: '10px 14px' }}>
         {/* Header */}
@@ -136,34 +141,57 @@ export function ActivityPanel() {
           justifyContent: 'space-between',
           alignItems: 'center',
           marginBottom: 4,
+          gap: 8,
         }}>
           <span style={{
             fontFamily: 'var(--font-mono)',
             fontSize: 9,
             fontWeight: 700,
-            color: '#6B7280',
+            color: 'var(--dash-text-muted)',
             letterSpacing: '0.1em',
           }}>
             ACTIVITY
+            <span style={{ color: 'var(--dash-text-dim)', fontWeight: 400 }}>
+              {' '}· {events.length}
+            </span>
           </span>
-          <span style={{
-            fontFamily: 'var(--font-mono)',
-            fontSize: 9,
-            color: '#6B7280',
-          }}>
-            {events.length} events
-          </span>
+          {hasMore && (
+            <button
+              id="activity-expand-btn"
+              onClick={() => setExpanded((v) => !v)}
+              style={{
+                background: 'none',
+                border: 'none',
+                cursor: 'pointer',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 9,
+                fontWeight: 700,
+                color: 'var(--accent)',
+                letterSpacing: '0.05em',
+                padding: '1px 2px',
+              }}
+            >
+              {expanded ? 'COLLAPSE' : `SHOW ALL (${events.length})`}
+            </button>
+          )}
         </div>
 
         {/* Event list */}
-        <div className="sb-scroll" style={{ maxHeight: 260, overflowY: 'auto' }}>
+        <div
+          className="sb-scroll"
+          style={{
+            maxHeight: expanded ? 'min(52vh, 440px)' : 260,
+            overflowY: 'auto',
+            paddingRight: expanded ? 4 : 0,
+          }}
+        >
           {visible.length === 0 ? (
             <div style={{
               padding: '16px 0',
               textAlign: 'center',
               fontFamily: 'var(--font-sans)',
               fontSize: 11,
-              color: '#6B7280',
+              color: 'var(--dash-text-muted)',
             }}>
               Waiting for events...
             </div>

@@ -1,19 +1,18 @@
 /**
  * realResearchProvider.js
  *
- * Real research provider using the OpenAlex scholarly works API.
+ * Real research provider using the OpenAlex scholarly works API with Crossref
+ * as a legitimate fallback. No synthetic data is ever produced.
  *
- * OpenAlex is a free, open catalog of 250M+ scholarly records worldwide.
- * It provides real academic paper metadata, DOIs, abstracts, and authors
- * with no mandatory API key required.
- *
- * Supports:
- *   - Automatic deduplication of URLs across passes
- *   - URL normalization (stripping tracking query params, trailing slashes)
- *   - Abstract extraction from inverted index
- *   - Source categorization (academic, government, technical, news, general)
- *   - Lightweight keyword/topic relevance scoring (0.0 to 1.0)
- *   - Initial pending claim extraction linked to source IDs
+ * Retrieval pipeline:
+ *   - Larger candidate pool (40 works) filtered for topical relevance
+ *   - Retracted works and non-scholarly item types are excluded
+ *   - Full abstracts are preserved for grounded synthesis
+ *   - Candidates are ranked by relevance, citation impact, recency and
+ *     abstract completeness with venue-diversity capping
+ *   - Deduplication across passes by DOI, URL and normalised title
+ *   - Evidence-grounded claim candidates are extracted from every included
+ *     abstract (not just the first two sources)
  *
  * Interface:
  *   search({ topic, existingSources, pass }) → Promise<{ sources: [], claims: [] }>
@@ -27,21 +26,21 @@ const STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from',
   'has', 'he', 'in', 'is', 'it', 'its', 'of', 'on', 'that', 'the',
   'to', 'was', 'were', 'will', 'with', 'about', 'into', 'over', 'via',
-  'using', 'toward', 'towards', 'through', 'under'
+  'using', 'toward', 'towards', 'through', 'under', 'how', 'what', 'why',
+  'does', 'can', 'could', 'should', 'would', 'between', 'among', 'within',
+]);
+
+const EXCLUDED_WORK_TYPES = new Set([
+  'paratext', 'editorial', 'erratum', 'letter', 'retraction', 'peer-review', 'supplementary-materials',
 ]);
 
 // ─── Normalization & Parsing Helpers ─────────────────────────────────────────
 
-/**
- * Normalize a URL for safe comparison and storage.
- * Strips hash, trailing slashes, and common tracking query parameters.
- */
 export function normalizeUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   try {
     const parsed = new URL(rawUrl.trim());
     parsed.hash = '';
-    // Strip common tracking and referrer query parameters
     for (const key of [...parsed.searchParams.keys()]) {
       if (/^(utm_|ref|source|fbclid|gclid|origin)/i.test(key)) {
         parsed.searchParams.delete(key);
@@ -53,9 +52,6 @@ export function normalizeUrl(rawUrl) {
   }
 }
 
-/**
- * Extract root domain from URL without 'www.' prefix.
- */
 export function extractDomain(urlStr) {
   try {
     return new URL(urlStr).hostname.replace(/^www\./, '').toLowerCase();
@@ -64,9 +60,6 @@ export function extractDomain(urlStr) {
   }
 }
 
-/**
- * Reconstruct text from OpenAlex abstract_inverted_index.
- */
 function reconstructAbstract(invertedIndex) {
   if (!invertedIndex || typeof invertedIndex !== 'object') return '';
   const words = [];
@@ -79,13 +72,44 @@ function reconstructAbstract(invertedIndex) {
   return words.filter(Boolean).join(' ');
 }
 
-/**
- * Determine source type based on domain and publication metadata.
- * Categories: academic | government | official | technical | news | general
- */
+function normalizeTitle(title) {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeDoi(doi) {
+  return String(doi || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\/(dx\.)?doi\.org\//, '');
+}
+
+function cleanAbstract(text, maxLen = 3000) {
+  let clean = String(text || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  // Strip leading structured-abstract labels like "Background:" only at the very start repeatedly
+  clean = clean.replace(/^(?:background|objective|objectives|purpose|introduction|methods?|methodology|results?|conclusions?|aims?)\s*:\s*/i, '').trim();
+  if (clean.length > maxLen) clean = `${clean.slice(0, maxLen - 1).trim()}…`;
+  return clean;
+}
+
+function makeExcerpt(abstract, title, venue, year) {
+  if (abstract && abstract.length >= 40) {
+    return abstract.length > 520 ? `${abstract.slice(0, 517).trim()}…` : abstract;
+  }
+  const v = venue || 'Academic literature';
+  return `${title}. Published in ${v} (${year || 'Recent'}).`;
+}
+
 function determineSourceType(item, domain) {
   const domainLower = domain.toLowerCase();
-  const typeLower   = (item.type || '').toLowerCase();
+  const typeLower = (item.type || item.publicationType || '').toLowerCase();
 
   if (domainLower.endsWith('.gov') || domainLower.includes('.gov.') || domainLower.endsWith('.mil')) {
     return 'government';
@@ -96,25 +120,26 @@ function determineSourceType(item, domain) {
   if (typeLower.includes('report') || typeLower.includes('dataset') || typeLower.includes('standard')) {
     return 'technical';
   }
-  if (
-    typeLower.includes('article') ||
-    typeLower.includes('conference') ||
-    typeLower.includes('book') ||
-    typeLower.includes('dissertation') ||
-    typeLower.includes('preprint') ||
-    domainLower.includes('doi.org') ||
-    domainLower.includes('arxiv.org') ||
-    domainLower.endsWith('.edu') ||
-    domainLower.includes('sciencedirect') ||
-    domainLower.includes('springer') ||
-    domainLower.includes('ieee') ||
-    domainLower.includes('nature') ||
-    domainLower.includes('wiley')
-  ) {
-    return 'academic';
-  }
-
   return 'academic';
+}
+
+function publicationTypeFromOpenAlex(item) {
+  const t = String(item.type || '').toLowerCase();
+  if (t.includes('proceedings') || t.includes('conference')) return 'conference';
+  if (t.includes('preprint')) return 'preprint';
+  if (t.includes('book')) return 'book';
+  if (t.includes('report')) return 'report';
+  if (t.includes('review')) return 'review';
+  return 'article';
+}
+
+function publicationTypeFromCrossref(item) {
+  const t = String(item.type || '').toLowerCase();
+  if (t.includes('proceedings') || t.includes('conference')) return 'conference';
+  if (t.includes('posted-content') || t.includes('preprint')) return 'preprint';
+  if (t.includes('book')) return 'book';
+  if (t.includes('report')) return 'report';
+  return 'article';
 }
 
 const GENERIC_AI_TERMS = new Set([
@@ -122,10 +147,9 @@ const GENERIC_AI_TERMS = new Set([
   'model', 'models', 'system', 'systems', 'learning', 'machine',
   'algorithm', 'algorithms', 'deep', 'neural', 'framework', 'frameworks',
   'study', 'analysis', 'empirical', 'paper', 'literature', 'review',
-  'approach', 'methods', 'methodology', 'evaluation', 'performance', 'benchmark'
+  'approach', 'methods', 'methodology', 'evaluation', 'performance', 'benchmark',
 ]);
 
-// Contrast domains to detect blatant subject-matter mismatches
 const CONTRASTING_DOMAINS = [
   { domain: 'finance', keywords: ['finance', 'financial', 'banking', 'market', 'markets', 'stock', 'stocks', 'portfolio', 'asset', 'assets', 'trading', 'cryptocurrency', 'bitcoin', 'blockchain', 'macroeconomic', 'fiscal'] },
   { domain: 'medical', keywords: ['medical', 'medicine', 'diagnosis', 'diagnostic', 'clinical', 'patient', 'patients', 'healthcare', 'disease', 'diseases', 'therapy', 'hospital', 'pathology', 'radiology', 'oncology', 'physician', 'biomedical'] },
@@ -134,27 +158,93 @@ const CONTRASTING_DOMAINS = [
   { domain: 'agriculture', keywords: ['crop', 'crops', 'farming', 'agricultural', 'soil', 'irrigation', 'yield', 'harvest'] },
 ];
 
-/**
- * Check whether a source is relevant to the topic or discusses an unrelated domain.
- */
-export function isSourceRelevant(topic, title, snippet) {
-  const score = calculateRelevance(topic, title, snippet);
-  return score >= 0.45;
+export function isSourceRelevant(topic, title, snippet, minScore = 0.6) {
+  return calculateRelevance(topic, title, snippet) >= minScore;
+}
+
+function normalizeForMatch(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildKeywordPattern(kw) {
+  const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const variants = new Set();
+
+  if (kw.endsWith('ies') && kw.length > 4) {
+    variants.add(`${esc.slice(0, -3)}(?:y|ies)`);
+  } else if (kw.endsWith('y') && kw.length > 3) {
+    variants.add(`${esc.slice(0, -1)}(?:y|ies)`);
+  } else if (kw.endsWith('s') && kw.length > 3) {
+    const base = esc.slice(0, -1);
+    variants.add(`${base}(?:s|es|ing|ed)?`);
+  } else {
+    variants.add(`${esc}(?:s|es)?`);
+  }
+
+  // Basic morphology so e.g. "prediction" matches predict/predicts/predicting/
+  // predictions/predictive, without matching unrelated words like "graphene"
+  // for "graph".
+  if (kw.endsWith('ion') && kw.length > 5) {
+    const root = esc.slice(0, -3);
+    ['', 'e', 'es', 'ed', 'ing', 'ion', 'ions', 'ive', 'ively', 's'].forEach((suffix) => {
+      variants.add(`${root}${suffix}`);
+    });
+  }
+  if (kw.endsWith('ing') && kw.length > 5) {
+    const root = esc.slice(0, -3);
+    ['', 'e', 'es', 'ed', 'ing'].forEach((suffix) => variants.add(`${root}${suffix}`));
+  }
+  if (kw.endsWith('ed') && kw.length > 4) {
+    const root = esc.slice(0, -2);
+    ['', 'e', 'es', 'ed', 'ing'].forEach((suffix) => variants.add(`${root}${suffix}`));
+  }
+
+  return new RegExp(`\\b(?:${[...variants].join('|')})\\b`, 'i');
 }
 
 function textMatchesKeyword(text, kw) {
   if (!text || !kw) return false;
-  if (text.includes(kw)) return true;
-  if (kw.length >= 5) {
-    const prefix = kw.substring(0, Math.min(kw.length - 1, 6));
-    if (text.includes(prefix)) return true;
-  }
-  return false;
+  return buildKeywordPattern(kw).test(text);
 }
 
-/**
- * Rigorous relevance calculation (0.0 to 1.0) based on domain-specific topic keywords.
- */
+const DOMAIN_STEM_LENGTH = 5;
+
+/** Return the domain keyword group a topic word belongs to, if any. */
+function findDomainGroup(word) {
+  for (const group of CONTRASTING_DOMAINS) {
+    for (const kw of group.keywords) {
+      if (kw === word) return group;
+      if (word.length >= DOMAIN_STEM_LENGTH && kw.length >= DOMAIN_STEM_LENGTH) {
+        if (word.startsWith(kw.slice(0, DOMAIN_STEM_LENGTH)) || kw.startsWith(word.slice(0, DOMAIN_STEM_LENGTH))) {
+          return group;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Match a single topic keyword against a text, with domain-aware synonyms. */
+function matchKeywordScore(keyword, titleLower, snippetLower, group) {
+  if (textMatchesKeyword(titleLower, keyword)) return 1.0;
+  if (group) {
+    for (const synonym of group.keywords) {
+      if (synonym !== keyword && textMatchesKeyword(titleLower, synonym)) return 1.0;
+    }
+  }
+  if (textMatchesKeyword(snippetLower, keyword)) return 0.8;
+  if (group) {
+    for (const synonym of group.keywords) {
+      if (synonym !== keyword && textMatchesKeyword(snippetLower, synonym)) return 0.75;
+    }
+  }
+  return 0;
+}
+
 export function calculateRelevance(topic, title, snippet) {
   if (!topic || typeof topic !== 'string' || !topic.trim()) return 0.0;
 
@@ -167,133 +257,134 @@ export function calculateRelevance(topic, title, snippet) {
   if (topicWords.length === 0) return 0.0;
 
   const domainKeywords = topicWords.filter((w) => !GENERIC_AI_TERMS.has(w));
-  const titleLower   = (title || '').toLowerCase();
+  const genericKeywords = topicWords.filter((w) => GENERIC_AI_TERMS.has(w));
+  const titleLower = (title || '').toLowerCase();
   const snippetLower = (snippet || '').toLowerCase();
   const combinedText = `${titleLower} ${snippetLower}`;
 
-  // Domain mismatch detection
   for (const group of CONTRASTING_DOMAINS) {
     const topicHasDomain = group.keywords.some((kw) => topic.toLowerCase().includes(kw));
     if (topicHasDomain) {
-      // Find if paper belongs to an opposing domain without matching current domain
       for (const otherGroup of CONTRASTING_DOMAINS) {
         if (otherGroup.domain === group.domain) continue;
         const paperHasOtherDomain = otherGroup.keywords.some((kw) => combinedText.includes(kw));
         const paperHasCurrentDomain = group.keywords.some((kw) => combinedText.includes(kw));
         if (paperHasOtherDomain && !paperHasCurrentDomain) {
-          // Blatant domain mismatch (e.g. Finance paper when query is Medical)
           return 0.0;
         }
       }
     }
   }
 
-  // If topic has domain-specific keywords (e.g. medical, diagnosis), candidate MUST match at least one
   if (domainKeywords.length > 0) {
     const matchesDomain = domainKeywords.some(
-      (kw) => textMatchesKeyword(titleLower, kw) || textMatchesKeyword(snippetLower, kw)
+      (kw) => matchKeywordScore(kw, titleLower, snippetLower, findDomainGroup(kw)) > 0
     );
     if (!matchesDomain) {
-      // Only generic AI terms matched; reject as unrelated
       return 0.15;
     }
   }
 
-  let domainMatches = 0;
-  for (const kw of domainKeywords) {
-    if (textMatchesKeyword(titleLower, kw)) domainMatches += 3;
-    else if (textMatchesKeyword(snippetLower, kw)) domainMatches += 2;
-  }
-
-  let otherMatches = 0;
-  for (const kw of topicWords) {
-    if (!domainKeywords.includes(kw)) {
-      if (textMatchesKeyword(titleLower, kw)) otherMatches += 1;
-      else if (textMatchesKeyword(snippetLower, kw)) otherMatches += 0.5;
+  // Coverage-based scoring: every domain keyword contributes, so a tangential
+  // paper sharing only one or two generic terms cannot score highly. Domain
+  // keywords also accept synonyms from the same curated domain group (for
+  // example "medical diagnosis" matches "clinical diagnostic").
+  const keywordCoverage = (keywords, allowSynonyms) => {
+    if (keywords.length === 0) return 0;
+    let points = 0;
+    for (const kw of keywords) {
+      const group = allowSynonyms ? findDomainGroup(kw) : null;
+      points += matchKeywordScore(kw, titleLower, snippetLower, group);
     }
+    return Math.min(1, points / keywords.length);
+  };
+
+  const domainCoverage = domainKeywords.length > 0 ? keywordCoverage(domainKeywords, true) : 1;
+  const genericCoverage = genericKeywords.length > 0 ? keywordCoverage(genericKeywords, false) : 1;
+
+  let finalScore = domainKeywords.length > 0
+    ? domainCoverage * 0.85 + genericCoverage * 0.15
+    : genericCoverage;
+
+  // Short topics (one or two domain terms, e.g. "Graph Neural Networks")
+  // are inherently less specific; one strong title match plus partial
+  // coverage is sufficient while still requiring topical alignment.
+  if (domainKeywords.length > 0 && domainKeywords.length <= 2 && domainCoverage >= 0.5) {
+    finalScore = Math.max(finalScore, 0.72);
   }
 
-  // Matching a domain keyword establishes clear relevance
-  const domainRatio = domainKeywords.length > 0
-    ? Math.min(1.0, domainMatches / 3.0)
-    : 1.0;
-  const otherRatio = topicWords.length > domainKeywords.length
-    ? Math.min(1.0, otherMatches / Math.max(1, (topicWords.length - domainKeywords.length)))
-    : 1.0;
-
-  const finalScore = domainKeywords.length > 0
-    ? domainRatio * 0.70 + otherRatio * 0.30
-    : otherRatio;
+  // Full-phrase bonus when the exact topic appears in the title or abstract.
+  const normalizedTopic = normalizeForMatch(topic);
+  const normalizedTitle = normalizeForMatch(title);
+  const normalizedSnippet = normalizeForMatch(snippet);
+  if (normalizedTopic.length >= 8 && normalizedTitle.includes(normalizedTopic)) {
+    finalScore = Math.max(finalScore, 1.0);
+  } else if (normalizedTopic.length >= 8 && normalizedSnippet.includes(normalizedTopic)) {
+    finalScore = Math.max(finalScore, 0.9);
+  }
 
   return Math.round(Math.min(1.0, Math.max(0.0, finalScore)) * 100) / 100;
 }
 
 /**
- * Extract initial pending claims from real source snippets.
- * Each claim references an existing source ID and real extracted evidence excerpt.
+ * Extract pending claim candidates grounded in real source abstracts.
+ * Each claim carries the exact evidence excerpt and source id.
  */
 function extractClaims(sources, topic, pass = 'initial') {
   const claims = [];
+  const maxClaims = pass === 'initial' ? 10 : 6;
 
-  for (const source of sources.slice(0, 2)) {
+  for (const source of sources) {
+    if (claims.length >= maxClaims) break;
+
+    const abstract = cleanAbstract(source.abstract || source.snippet || '');
     let claimText = '';
     let hasSubstantiveEvidence = false;
 
-    if (source.snippet && source.snippet.length > 40) {
-      const sentences = source.snippet
+    if (abstract.length > 50) {
+      const sentences = abstract
         .split(/(?<=[.!?])\s+/)
-        .map((s) => s.trim())
+        .map((s) => s.replace(/^[\s\-•]+/, '').trim())
         .filter((s) =>
-          s.length >= 35 &&
-          s.length <= 180 &&
-          !/^(purpose|background|methodology|methods|conclusion|results|abstract):/i.test(s)
+          s.length >= 55 &&
+          s.length <= 280 &&
+          !/^(purpose|background|methodology|methods|conclusion|results|abstract|objective|aim|introduction)\s*:/i.test(s) &&
+          !/^copyright|^©|^this article is protected/i.test(s)
         );
-
-      if (sentences.length > 0) {
-        claimText = sentences[0];
+      // Prefer sentences that look like findings (contain result/association/improve/show etc.)
+      const findingLike = sentences.find((s) => /\b(results?|find|found|show|shows|demonstrat|improv|increas|decreas|reduc|indicat|suggest|associat|achiev|outperform|effective|significant|report|observ|reveal|conclude)\b/i.test(s));
+      const chosen = findingLike || sentences[0];
+      if (chosen) {
+        claimText = chosen.length > 260 ? `${chosen.slice(0, 257).trim()}…` : chosen;
         hasSubstantiveEvidence = true;
       }
     }
 
     if (!claimText) {
-      claimText = `Scholarly literature in "${source.title}" evaluates core methodological aspects of ${topic}.`;
+      claimText = `The study "${source.title}" investigates aspects of ${topic}.`;
+      // A title-only description is a weak candidate; do not claim direct evidence.
       hasSubstantiveEvidence = false;
     }
 
     const evidenceId = hasSubstantiveEvidence
-      ? `ev_${source.id.replace('src_', '')}`
+      ? `ev_${source.id.replace(/^src_/, '')}`
       : null;
-
     const evidenceList = hasSubstantiveEvidence
-      ? [
-          {
-            id: evidenceId,
-            sourceId: source.id,
-            text: claimText,
-            excerpt: claimText,
-          },
-        ]
+      ? [{
+          id: evidenceId,
+          sourceId: source.id,
+          text: claimText,
+          excerpt: claimText,
+        }]
       : [];
 
     claims.push({
-      id:          `claim_${crypto.randomUUID().replace(/-/g, '')}`,
-      text:        claimText,
-      status:      'pending',
-      sourceIds:   [source.id],
+      id: `claim_${crypto.randomUUID().replace(/-/g, '')}`,
+      text: claimText,
+      status: 'pending',
+      sourceIds: [source.id],
       evidenceIds: evidenceId ? [evidenceId] : [],
-      evidence:    evidenceList,
-    });
-  }
-
-  // Formulate an exploratory gap claim on initial pass that requires broader empirical cross-validation
-  if (pass === 'initial' && sources.length >= 2) {
-    claims.push({
-      id:          `claim_${crypto.randomUUID().replace(/-/g, '')}`,
-      text:        `Empirical multi-site evaluation is required to evaluate consistency and boundary conditions for "${topic}".`,
-      status:      'pending',
-      sourceIds:   [],
-      evidenceIds: [],
-      evidence:    [],
+      evidence: evidenceList,
     });
   }
 
@@ -301,8 +392,9 @@ function extractClaims(sources, topic, pass = 'initial') {
 }
 
 /**
- * Fetch OpenAlex with automatic retry for transient errors (429, 500, 503),
- * respecting Retry-After headers, bounded exponential backoff with jitter, and 20s timeout.
+ * Fetch OpenAlex with retries for transient errors (429, 500, 503),
+ * respecting Retry-After headers, bounded exponential backoff with jitter,
+ * and a 20s timeout.
  */
 export async function fetchOpenAlexWithRetry(url, options, maxRetries = 2) {
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
@@ -352,18 +444,56 @@ export async function fetchOpenAlexWithRetry(url, options, maxRetries = 2) {
   }
 }
 
+function rankCandidates(candidates, topic, minRelevance = 0.6) {
+  const currentYear = new Date().getFullYear();
+  const scored = candidates
+    .map(({ source, rawText }) => {
+      const relevance = source.relevance ?? calculateRelevance(topic, source.title, rawText);
+      const citationSignal = Math.min(1, Math.log1p(source.citedBy || 0) / Math.log1p(600));
+      const yearNum = Number(source.year);
+      const age = Number.isFinite(yearNum) && yearNum > 1900 ? Math.max(0, currentYear - yearNum) : 12;
+      const recency = 1 - Math.min(1, age / 15);
+      const abstractQuality = (source.abstract || '').length >= 180 ? 1 : (source.abstract || '').length >= 80 ? 0.5 : 0;
+      const score = relevance * 0.52 + citationSignal * 0.20 + recency * 0.16 + abstractQuality * 0.12;
+      return { source, relevance, score };
+    })
+    // Re-apply the relevance gate after ranking/merging so weak tangential
+    // records can never slip into the final corpus.
+    .filter((item) => item.relevance >= minRelevance);
+  scored.sort((a, b) => b.score - a.score);
+
+  // Venue diversity: cap 3 works per venue unless not enough candidates
+  const perVenue = new Map();
+  const picked = [];
+  const overflow = [];
+  for (const item of scored) {
+    const venueKey = String(item.source.venue || 'unknown').toLowerCase();
+    const count = perVenue.get(venueKey) || 0;
+    if (count < 3) {
+      perVenue.set(venueKey, count + 1);
+      picked.push(item.source);
+    } else {
+      overflow.push(item.source);
+    }
+  }
+  return picked.length > 0 ? picked : overflow;
+}
+
 /**
  * Retrieve scholarly works from OpenAlex.
  */
-export async function searchOpenAlex({ topic, existingSources = [], pass = 'initial', targetCount = 6 }) {
-  const cleanTopic = topic.trim();
+export async function searchOpenAlex({ topic, existingSources = [], pass = 'initial', targetCount = 12 }) {
+  const cleanTopic = String(topic || '').trim();
+  if (!cleanTopic) throw new Error('Research topic must be a non-empty string.');
+
   const searchQuery = pass === 'supplementary'
-    ? `${cleanTopic} empirical evidence analysis`
+    ? cleanTopic
     : cleanTopic;
 
   const url = new URL('https://api.openalex.org/works');
   url.searchParams.set('search', searchQuery);
-  url.searchParams.set('per_page', String(targetCount * 2));
+  url.searchParams.set('per_page', String(Math.min(50, Math.max(targetCount * 3, 35))));
+  url.searchParams.set('filter', 'is_retracted:false');
 
   if (process.env.OPENALEX_API_KEY) {
     url.searchParams.set('api_key', process.env.OPENALEX_API_KEY);
@@ -374,8 +504,8 @@ export async function searchOpenAlex({ topic, existingSources = [], pass = 'init
 
   const res = await fetchOpenAlexWithRetry(url.toString(), {
     headers: {
-      'User-Agent': `ScienceBots-ResearchAgent/1.0 (mailto:${contactEmail})`,
-      'Accept':     'application/json',
+      'User-Agent': `ScienceBots-ResearchAgent/2.0 (mailto:${contactEmail})`,
+      'Accept': 'application/json',
     },
   });
 
@@ -384,80 +514,120 @@ export async function searchOpenAlex({ topic, existingSources = [], pass = 'init
   }
 
   const data = await res.json();
-  const seenUrls = new Set(
-    (existingSources || []).map((s) => normalizeUrl(s.url).toLowerCase())
-  );
-  const sources = [];
+  const existingUrls = new Set((existingSources || []).map((s) => normalizeUrl(s.url).toLowerCase()).filter(Boolean));
+  const existingDois = new Set((existingSources || []).map((s) => normalizeDoi(s.doi)).filter(Boolean));
+  const existingTitles = new Set((existingSources || []).map((s) => normalizeTitle(s.title)).filter(Boolean));
+  const seenInPass = new Set();
+  const candidates = [];
 
   for (const item of data.results || []) {
-    if (sources.length >= targetCount) break;
+    if (!item || !item.title) continue;
+    const title = String(item.title).replace(/\s+/g, ' ').trim();
+    if (title.length < 8) continue;
+    if (item.is_retracted === true) continue;
+    const workType = String(item.type || '').toLowerCase();
+    if (EXCLUDED_WORK_TYPES.has(workType)) continue;
+    if (item.language && typeof item.language === 'string' && !/^en\b/i.test(item.language)) continue;
+    const openAlexYear = Number(item.publication_year);
+    if (Number.isFinite(openAlexYear) && openAlexYear > new Date().getFullYear() + 1) continue;
 
-    const rawUrl =
-      item.doi ||
-      item.primary_location?.landing_page_url ||
-      (item.locations && item.locations[0]?.landing_page_url);
-
+    const rawUrl = item.doi || item.primary_location?.landing_page_url
+      || (item.locations && item.locations[0]?.landing_page_url)
+      || (item.primary_location?.pdf_url)
+      || null;
     if (!rawUrl) continue;
 
     const normUrl = normalizeUrl(rawUrl);
     const normKey = normUrl.toLowerCase();
-    if (seenUrls.has(normKey)) continue;
-    seenUrls.add(normKey);
+    const doiKey = normalizeDoi(item.doi);
+    const titleKey = normalizeTitle(title);
+    if (existingUrls.has(normKey) || (doiKey && existingDois.has(doiKey)) || existingTitles.has(titleKey)) continue;
+    if (seenInPass.has(normKey) || (doiKey && seenInPass.has(`doi:${doiKey}`)) || seenInPass.has(`title:${titleKey}`)) continue;
+    seenInPass.add(normKey);
+    if (doiKey) seenInPass.add(`doi:${doiKey}`);
+    seenInPass.add(`title:${titleKey}`);
 
     const domain = extractDomain(normUrl);
-    let snippet = reconstructAbstract(item.abstract_inverted_index);
-
-    if (!snippet) {
-      const venue = item.primary_location?.source?.display_name || 'Academic literature';
-      snippet = `${item.title}. Published in ${venue} (${item.publication_year || 'Recent'}).`;
-    }
-
-    snippet = snippet.replace(/\s+/g, ' ').trim();
-    if (snippet.length > 300) {
-      snippet = `${snippet.substring(0, 297)}...`;
-    }
-
+    const abstract = cleanAbstract(reconstructAbstract(item.abstract_inverted_index));
+    const venue = item.primary_location?.source?.display_name || null;
+    const year = item.publication_year ?? null;
+    const snippet = makeExcerpt(abstract, title, venue, year);
     const sourceType = determineSourceType(item, domain);
-    const relevance  = calculateRelevance(cleanTopic, item.title, snippet);
+    const relevanceText = `${abstract} ${item.keywords?.map((k) => k.display_name).join(' ') || ''}`;
+    const relevance = calculateRelevance(cleanTopic, title, relevanceText);
+    const minRelevance = pass === 'supplementary' ? 0.8 : 0.6;
 
-    if (!isSourceRelevant(cleanTopic, item.title, snippet)) {
-      console.log(`[RealResearchProvider] Rejected unrelated OpenAlex source: "${item.title}" (relevance: ${relevance})`);
+    if (!isSourceRelevant(cleanTopic, title, relevanceText, minRelevance)) {
+      console.log(`[RealResearchProvider] Rejected unrelated OpenAlex source: "${title}" (relevance: ${relevance})`);
       continue;
     }
 
-    sources.push({
-      id:         `src_${crypto.randomUUID().replace(/-/g, '')}`,
-      title:      item.title,
-      url:        normUrl,
-      domain,
-      snippet,
-      sourceType,
-      relevance,
-      demo:       false,
+    const authors = Array.isArray(item.authorships)
+      ? item.authorships
+          .map((a) => a?.author?.display_name)
+          .filter((name) => typeof name === 'string' && name.trim())
+          .slice(0, 12)
+      : [];
+    const biblio = item.biblio || {};
+    const oaLocation = item.best_oa_location || item.primary_location || null;
+
+    candidates.push({
+      rawText: `${abstract} ${item.keywords?.map((k) => k.display_name).join(' ') || ''}`,
+      source: {
+        id: `src_${crypto.randomUUID().replace(/-/g, '')}`,
+        title,
+        url: normUrl,
+        domain,
+        snippet,
+        abstract,
+        sourceType,
+        publicationType: publicationTypeFromOpenAlex(item),
+        relevance,
+        year,
+        authors,
+        venue,
+        citedBy: typeof item.cited_by_count === 'number' ? item.cited_by_count : 0,
+        doi: typeof item.doi === 'string' ? item.doi : null,
+        volume: biblio.volume ?? null,
+        issue: biblio.issue ?? null,
+        firstPage: biblio.first_page ?? null,
+        lastPage: biblio.last_page ?? null,
+        publisher: item.primary_location?.source?.host_organization_name ?? null,
+        openAccessUrl: oaLocation?.pdf_url || oaLocation?.landing_page_url || null,
+        isOpenAccess: Boolean(item.open_access?.is_oa),
+        language: item.language ?? null,
+        sourceProvider: 'OpenAlex',
+        demo: false,
+      },
     });
   }
 
-  const claims = extractClaims(sources, cleanTopic, pass);
-  return { sources, claims };
+  const minRelevance = pass === 'supplementary' ? 0.8 : 0.6;
+  const ranked = rankCandidates(candidates, cleanTopic, minRelevance).slice(0, targetCount);
+  const claims = extractClaims(ranked, cleanTopic, pass);
+  return { sources: ranked, claims, retrievedCandidates: (data.results || []).length };
 }
 
 /**
- * Legitimate alternative scholarly works provider using Crossref's official API.
- * Used when OpenAlex encounters rate limits or service disruptions.
+ * Legitimate alternative scholarly works provider using Crossref's official
+ * API. Used when OpenAlex encounters rate limits or service disruptions.
  */
-export async function searchCrossref({ topic, existingSources = [], pass = 'initial', targetCount = 6 }) {
-  const cleanTopic = topic.trim();
+export async function searchCrossref({ topic, existingSources = [], pass = 'initial', targetCount = 12 }) {
+  const cleanTopic = String(topic || '').trim();
+  if (!cleanTopic) throw new Error('Research topic must be a non-empty string.');
+
   const searchQuery = pass === 'supplementary'
-    ? `${cleanTopic} empirical research findings`
+    ? `${cleanTopic} recent advances`
     : cleanTopic;
 
   const contactEmail = process.env.RESEARCH_CONTACT_EMAIL || 'research@sciencebots.org';
-  const url = `https://api.crossref.org/works?query=${encodeURIComponent(searchQuery)}&rows=${targetCount * 2}&mailto=${encodeURIComponent(contactEmail)}`;
+  const rows = Math.min(60, Math.max(targetCount * 3, 35));
+  const url = `https://api.crossref.org/works?query=${encodeURIComponent(searchQuery)}&rows=${rows}&mailto=${encodeURIComponent(contactEmail)}`;
 
   const res = await fetch(url, {
     headers: {
-      'User-Agent': `ScienceBots-ResearchAgent/1.0 (mailto:${contactEmail})`,
-      'Accept':     'application/json',
+      'User-Agent': `ScienceBots-ResearchAgent/2.0 (mailto:${contactEmail})`,
+      'Accept': 'application/json',
     },
   });
 
@@ -467,81 +637,110 @@ export async function searchCrossref({ topic, existingSources = [], pass = 'init
 
   const data = await res.json();
   const items = data.message?.items || [];
-  const seenUrls = new Set(
-    (existingSources || []).map((s) => normalizeUrl(s.url).toLowerCase())
-  );
-  const sources = [];
+  const existingUrls = new Set((existingSources || []).map((s) => normalizeUrl(s.url).toLowerCase()).filter(Boolean));
+  const existingDois = new Set((existingSources || []).map((s) => normalizeDoi(s.doi)).filter(Boolean));
+  const existingTitles = new Set((existingSources || []).map((s) => normalizeTitle(s.title)).filter(Boolean));
+  const seenInPass = new Set();
+  const candidates = [];
 
   for (const item of items) {
-    if (sources.length >= targetCount) break;
-
-    const title = item.title?.[0];
-    if (!title || typeof title !== 'string' || title.trim().length < 5) continue;
+    const title = Array.isArray(item.title) ? item.title[0] : item.title;
+    if (!title || typeof title !== 'string' || title.trim().length < 8) continue;
+    const cleanItemTitle = title.replace(/\s+/g, ' ').trim();
+    if (item.language && typeof item.language === 'string' && !/^en\b/i.test(item.language)) continue;
+    const crossrefYear = Number(
+      item.published?.['date-parts']?.[0]?.[0]
+      || item.issued?.['date-parts']?.[0]?.[0]
+      || item.created?.['date-parts']?.[0]?.[0]
+    );
+    if (Number.isFinite(crossrefYear) && crossrefYear > new Date().getFullYear() + 1) continue;
 
     const rawUrl = item.DOI ? `https://doi.org/${item.DOI}` : item.URL;
     if (!rawUrl) continue;
 
     const normUrl = normalizeUrl(rawUrl);
     const normKey = normUrl.toLowerCase();
-    if (seenUrls.has(normKey)) continue;
-    seenUrls.add(normKey);
+    const doiKey = normalizeDoi(item.DOI);
+    const titleKey = normalizeTitle(cleanItemTitle);
+    if (existingUrls.has(normKey) || (doiKey && existingDois.has(doiKey)) || existingTitles.has(titleKey)) continue;
+    if (seenInPass.has(normKey) || (doiKey && seenInPass.has(`doi:${doiKey}`)) || seenInPass.has(`title:${titleKey}`)) continue;
+    seenInPass.add(normKey);
+    if (doiKey) seenInPass.add(`doi:${doiKey}`);
+    seenInPass.add(`title:${titleKey}`);
 
     const domain = extractDomain(normUrl);
-    let snippet = '';
-    if (item.abstract) {
-      snippet = String(item.abstract)
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    }
+    const container = item['container-title']?.[0] || item.container_title?.[0] || null;
+    const year = item.published?.['date-parts']?.[0]?.[0]
+      || item.issued?.['date-parts']?.[0]?.[0]
+      || item.created?.['date-parts']?.[0]?.[0]
+      || null;
+    const authors = Array.isArray(item.author)
+      ? item.author
+          .map((a) => [a?.given, a?.family].filter(Boolean).join(' ').trim() || a?.name)
+          .filter((name) => typeof name === 'string' && name.trim())
+          .slice(0, 12)
+      : [];
 
-    if (!snippet) {
-      const container = item['container-title']?.[0] || 'Peer-reviewed scholarly literature';
-      const year = item.published?.['date-parts']?.[0]?.[0] || item.created?.['date-parts']?.[0]?.[0] || 'Recent';
-      snippet = `${title}. Published in ${container} (${year}).`;
-    }
+    const abstract = cleanAbstract(item.abstract || '');
+    const snippet = makeExcerpt(abstract, cleanItemTitle, container, year);
+    const pubType = publicationTypeFromCrossref(item);
+    const sourceType = determineSourceType({ type: pubType }, domain);
+    const relevanceText = abstract || `${cleanItemTitle} ${container || ''}`;
+    const relevance = calculateRelevance(cleanTopic, cleanItemTitle, relevanceText);
+    const minRelevance = pass === 'supplementary' ? 0.8 : 0.6;
 
-    if (snippet.length > 300) {
-      snippet = `${snippet.substring(0, 297)}...`;
-    }
-
-    const sourceType = determineSourceType(item, domain);
-    const relevance  = calculateRelevance(cleanTopic, title, snippet);
-
-    if (!isSourceRelevant(cleanTopic, title, snippet)) {
-      console.log(`[RealResearchProvider] Rejected unrelated Crossref source: "${title}" (relevance: ${relevance})`);
+    if (!isSourceRelevant(cleanTopic, cleanItemTitle, relevanceText, minRelevance)) {
+      console.log(`[RealResearchProvider] Rejected unrelated Crossref source: "${cleanItemTitle}" (relevance: ${relevance})`);
       continue;
     }
 
-    sources.push({
-      id:         `src_${crypto.randomUUID().replace(/-/g, '')}`,
-      title,
-      url:        normUrl,
-      domain:     domain || 'doi.org',
-      snippet,
-      sourceType,
-      relevance,
-      demo:       false,
+    const page = String(item.page || '');
+    const [firstPage, lastPage] = page.includes('-') ? page.split('-') : [page || null, null];
+
+    candidates.push({
+      rawText: abstract || title,
+      source: {
+        id: `src_${crypto.randomUUID().replace(/-/g, '')}`,
+        title: cleanItemTitle,
+        url: normUrl,
+        domain: domain || 'doi.org',
+        snippet,
+        abstract,
+        sourceType,
+        publicationType: pubType,
+        relevance,
+        year,
+        authors,
+        venue: container,
+        citedBy: typeof item['is-referenced-by-count'] === 'number' ? item['is-referenced-by-count'] : 0,
+        doi: item.DOI || null,
+        volume: item.volume ?? null,
+        issue: item.issue ?? null,
+        firstPage: firstPage || null,
+        lastPage: lastPage || null,
+        publisher: item.publisher ?? null,
+        openAccessUrl: null,
+        isOpenAccess: false,
+        language: item.language ?? null,
+        sourceProvider: 'Crossref',
+        demo: false,
+      },
     });
   }
 
-  const claims = extractClaims(sources, cleanTopic, pass);
-  return { sources, claims };
+  const minRelevance = pass === 'supplementary' ? 0.8 : 0.6;
+  const ranked = rankCandidates(candidates, cleanTopic, minRelevance).slice(0, targetCount);
+  const claims = extractClaims(ranked, cleanTopic, pass);
+  return { sources: ranked, claims, retrievedCandidates: items.length };
 }
 
 // In-flight query deduplication to prevent duplicate concurrent queries
 const inflightSearches = new Map();
 
-// ─── Main Provider Interface ──────────────────────────────────────────────────
-
 /**
  * Real research provider querying OpenAlex with automatic fallback to Crossref.
  *
- * @param {object}   opts
- * @param {string}   opts.topic           - Research topic
- * @param {object[]} opts.existingSources - Already collected sources (for dedup)
- * @param {string}   opts.pass            - 'initial' | 'supplementary'
- * @returns {Promise<{ sources: object[], claims: object[] }>}
+ * @returns {Promise<{ sources: object[], claims: object[], databases: string[], retrievedCandidates: number }>}
  */
 export async function search({ topic, existingSources = [], pass = 'initial' }) {
   if (!topic || typeof topic !== 'string' || !topic.trim()) {
@@ -549,7 +748,7 @@ export async function search({ topic, existingSources = [], pass = 'initial' }) 
   }
 
   const cleanTopic = topic.trim();
-  const targetCount = pass === 'supplementary' ? 2 : 6;
+  const targetCount = pass === 'supplementary' ? 6 : 12;
   const inflightKey = `${cleanTopic}::${pass}::${(existingSources || []).length}`;
 
   if (inflightSearches.has(inflightKey)) {
@@ -559,7 +758,7 @@ export async function search({ topic, existingSources = [], pass = 'initial' }) 
   const execute = async () => {
     let openAlexErr = null;
 
-    // 1. Primary: Try OpenAlex scholarly API
+    // 1. Primary: OpenAlex scholarly API
     try {
       const result = await searchOpenAlex({
         topic: cleanTopic,
@@ -568,15 +767,15 @@ export async function search({ topic, existingSources = [], pass = 'initial' }) 
         targetCount,
       });
 
-      if (result.sources.length > 0) {
-        return result;
+      if (result.sources.length > 0 || pass === 'initial') {
+        return { ...result, databases: ['OpenAlex'] };
       }
     } catch (err) {
       openAlexErr = err;
       console.warn(`[RealResearchProvider] OpenAlex search failed: ${err.message}. Trying Crossref fallback...`);
     }
 
-    // 2. Secondary: If OpenAlex rate-limited (HTTP 429) or failed, fall back to Crossref
+    // 2. Secondary: Crossref fallback
     try {
       const crossrefResult = await searchCrossref({
         topic: cleanTopic,
@@ -586,8 +785,8 @@ export async function search({ topic, existingSources = [], pass = 'initial' }) 
       });
 
       if (crossrefResult.sources.length > 0) {
-        console.log(`[RealResearchProvider] Crossref successfully retrieved ${crossrefResult.sources.length} scholarly sources for "${cleanTopic}".`);
-        return crossrefResult;
+        console.log(`[RealResearchProvider] Crossref retrieved ${crossrefResult.sources.length} scholarly sources for "${cleanTopic}".`);
+        return { ...crossrefResult, databases: ['OpenAlex (unavailable)', 'Crossref'] };
       }
     } catch (crossrefErr) {
       console.warn(`[RealResearchProvider] Crossref search failed: ${crossrefErr.message}.`);
@@ -601,7 +800,7 @@ export async function search({ topic, existingSources = [], pass = 'initial' }) 
       throw openAlexErr;
     }
 
-    return { sources: [], claims: [] };
+    return { sources: [], claims: [], databases: ['OpenAlex', 'Crossref'], retrievedCandidates: 0 };
   };
 
   const promise = execute().finally(() => {

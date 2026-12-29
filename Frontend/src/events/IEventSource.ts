@@ -1,6 +1,6 @@
 // ============================================================
 // EventSource Interface
-// All event sources (Mock, Live) must implement this contract.
+// All event sources (BackendEventSource) must implement this contract.
 // The UI and store NEVER depend on transport specifics.
 // ============================================================
 

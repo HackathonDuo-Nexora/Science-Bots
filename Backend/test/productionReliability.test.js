@@ -5,7 +5,7 @@
  * 1. OpenAlex HTTP 429 retry handling with Retry-After header.
  * 2. Crossref fallback when OpenAlex is rate-limited or unavailable.
  * 3. Gemini model cascade when primary model encounters 429 quota exhaustion.
- * 4. Strict real-mode error reporting (no demo data injection when fallback is false).
+ * 4. Strict real-mode error reporting (no demo/synthetic data is ever injected).
  */
 
 import { test, describe } from 'node:test';
@@ -131,12 +131,7 @@ describe('Production Reliability: Source Retrieval & 429 Recovery', () => {
     }
   });
 
-  test('Strict failure reporting: when both real providers fail and fallback=false, no demo sources are injected', async () => {
-    const origMode = process.env.RESEARCH_MODE;
-    const origFallback = process.env.RESEARCH_FALLBACK_TO_DEMO;
-    process.env.RESEARCH_MODE = 'real';
-    process.env.RESEARCH_FALLBACK_TO_DEMO = 'false';
-
+  test('Strict failure reporting: when both real providers fail, no demo sources are injected', async () => {
     globalThis.fetch = async (url, options) => {
       const urlStr = String(url);
       if (urlStr.includes('api.openalex.org') || urlStr.includes('api.crossref.org')) {
@@ -161,8 +156,6 @@ describe('Production Reliability: Source Retrieval & 429 Recovery', () => {
       assert.ok(!result.sources.some((s) => s.demo === true));
     } finally {
       globalThis.fetch = originalFetch;
-      process.env.RESEARCH_MODE = origMode;
-      process.env.RESEARCH_FALLBACK_TO_DEMO = origFallback;
     }
   });
 });

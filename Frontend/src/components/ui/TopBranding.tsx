@@ -1,17 +1,19 @@
 // ============================================================
-// TopBranding — top-left brand mark + demo/live chip
+// TopBranding — top-left brand mark + live pipeline chip
 // ============================================================
 
 import { useScienceBotsStore } from '@/store/useScienceBotsStore'
+import { CITATION_STYLES } from '@/types'
 
 export function TopBranding() {
-  const isDemo = useScienceBotsStore((s) => s.isDemo)
-  const phase  = useScienceBotsStore((s) => s.phase)
+  const phase = useScienceBotsStore((s) => s.phase)
+  const citationStyle = useScienceBotsStore((s) => s.citationStyle)
+  const styleMeta = CITATION_STYLES.find((s) => s.id === citationStyle)
 
   if (phase === 'start') return null
 
   return (
-    <div style={{
+    <div className="top-branding" style={{
       position: 'absolute',
       top: 20,
       left: 24,
@@ -40,7 +42,7 @@ export function TopBranding() {
             <line x1="12" y1="8" x2="15" y2="8" stroke="#D9F2E6" strokeWidth="1.5" strokeLinecap="round" />
           </svg>
         </div>
-        <div>
+        <div className="brand-copy">
           <div style={{
             fontFamily: 'var(--font-mono)',
             fontWeight: 700,
@@ -61,17 +63,20 @@ export function TopBranding() {
         </div>
       </div>
 
-      <div style={{ paddingLeft: 36 }}>
-        <span className={`chip ${isDemo ? 'chip-demo' : 'chip-live'}`}>
+      <div className="brand-chip" style={{ paddingLeft: 36, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <span className="chip chip-live">
           <span style={{
             width: 5,
             height: 5,
             borderRadius: '50%',
-            background: isDemo ? '#B07B00' : '#1A7A4E',
+            background: '#1A7A4E',
             display: 'inline-block',
           }} />
-          {isDemo ? 'DEMO MODE' : 'LIVE'}
+          LIVE · REAL LITERATURE
         </span>
+        {styleMeta && (
+          <span className="chip chip-blue">{styleMeta.label} STYLE</span>
+        )}
       </div>
     </div>
   )

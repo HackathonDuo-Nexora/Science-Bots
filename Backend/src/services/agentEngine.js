@@ -1,23 +1,22 @@
 /**
  * agentEngine.js
  *
- * Agentic research engine for Science Bots.
+ * Agentic research engine for Science Bots — strictly real research only.
  *
  * Pipeline:
- *   Orchestrator → Researcher → Analyzer → Researcher → Analyzer
- *                → Writer → Reviewer → Writer → Reviewer → DONE
+ *   Orchestrator → Researcher (OpenAlex / Crossref)
+ *                → Analyzer (Gemini claim verification, supplementary pass)
+ *                → Writer (Gemini grounded manuscript)
+ *                → Reviewer (deterministic scholarly audit)
+ *                → Writer (Gemini revision)
+ *                → Reviewer (final verification) → COMPLETED
  *
- * Source retrieval is delegated to researchProvider, which selects the
- * implementation based on the RESEARCH_MODE environment variable:
- *   demo  — deterministic demo data (default)
- *   real  — real research APIs (Phase 4)
- *
- * The external event contract (SSE schema, agent IDs, event types) is
- * unchanged regardless of provider.
- *
- * Target runtime in demo mode: 30–50 seconds.
+ * There is NO demo or synthetic fallback. If retrieval or the LLM fails, the
+ * session fails honestly with an explicit error event. Every paper is built
+ * from retrieved scholarly sources and grounded, citation-validated text.
  */
 
+import crypto from 'crypto';
 import {
   createEvent,
   emit,
@@ -39,10 +38,94 @@ import {
 
 import { search as providerSearch } from './research/researchProvider.js';
 import { analyzeClaims } from './analyzerService.js';
+import {
+  buildDeterministicPaper,
+  generatePaper,
+  revisePaper,
+} from './writerService.js';
+import { auditPaper } from './qualityAudit.js';
+import { normalizeStyle, getStyleMeta } from './citationStyles.js';
 
 // ─── Utility ──────────────────────────────────────────────────────────────────
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ─── Run cancellation registry ───────────────────────────────────────────────
+// Each active workflow registers a controller so it can be interrupted
+// cooperatively while sleeping between steps.
+
+const activeRuns = new Map(); // researchId -> { cancelled: boolean, currentReject: (() => void) | null }
+
+export class ResearchCancelledError extends Error {
+  constructor() {
+    super('Research cancelled by user.');
+    this.name = 'ResearchCancelledError';
+  }
+}
+
+function registerRun(researchId) {
+  const controller = { cancelled: false, currentReject: null };
+  activeRuns.set(researchId, controller);
+  return controller;
+}
+
+function unregisterRun(researchId, controller) {
+  if (activeRuns.get(researchId) === controller) {
+    activeRuns.delete(researchId);
+  }
+}
+
+/**
+ * Request cooperative cancellation of a running research workflow.
+ * Marks the session as cancelled and emits a canonical agent_update event.
+ *
+ * @param {string} researchId
+ * @returns {boolean} true if the session was active and is now cancelling
+ */
+export function cancelResearch(researchId) {
+  const session = getResearch(researchId);
+  if (!session) return false;
+  if (
+    session.status === RESEARCH_STATUS.COMPLETED ||
+    session.status === RESEARCH_STATUS.ERROR ||
+    session.status === RESEARCH_STATUS.CANCELLED
+  ) {
+    return false;
+  }
+
+  updateResearch(researchId, {
+    status: RESEARCH_STATUS.CANCELLED,
+    currentAgent: null,
+  });
+
+  fire(researchId, {
+    type:    EVENT_TYPES.AGENT_UPDATE,
+    agent:   AGENT_IDS.ORCHESTRATOR,
+    status:  AGENT_STATES.IDLE,
+    action:  'cancelled',
+    message: 'Research cancelled by user.',
+    payload: { cancelled: true },
+  });
+
+  const controller = activeRuns.get(researchId);
+  if (controller) {
+    controller.cancelled = true;
+    const reject = controller.currentReject;
+    controller.currentReject = null;
+    try {
+      reject?.();
+    } catch {
+      // ignore
+    }
+  }
+
+  return true;
+}
+
+/** Whether a workflow currently has an active run for this session. */
+export function isResearchRunning(researchId) {
+  return activeRuns.has(researchId);
+}
 
 /**
  * Emit a canonical event AND persist it to the session event log.
@@ -84,356 +167,195 @@ async function handoff(researchId, fromAgent, toAgent, message) {
     to:      toAgent,
     payload: { from: fromAgent, to: toAgent },
   });
-  await delay(600);
+  await delay(350);
 }
 
-// ─── Paper builder (engine-level — not provider concern) ─────────────────────
+// ─── Paper builder (deterministic, test/utility level) ──────────────────────
 
-function buildClaims(topic, sourceIds, nextClmId) {
-  return [
-    {
-      id:          nextClmId(),
-      text:        `[DEMO] The primary domain of "${topic}" has demonstrated measurable impact across recent literature.`,
-      status:      'pending',
-      sourceIds:   [sourceIds[0]],
-      evidenceIds: [sourceIds[0] ? `ev_${sourceIds[0]}` : 'ev_demo_1'],
-    },
-    {
-      id:          nextClmId(),
-      text:        `[DEMO] Existing methodologies show significant variation in outcomes related to "${topic}".`,
-      status:      'pending',
-      sourceIds:   [sourceIds[1]],
-      evidenceIds: [sourceIds[1] ? `ev_${sourceIds[1]}` : 'ev_demo_2'],
-    },
-    {
-      id:          nextClmId(),
-      text:        `[DEMO] Current research gaps indicate opportunities for further investigation into "${topic}".`,
-      status:      'pending',
-      sourceIds:   [sourceIds[0], sourceIds[2] ?? sourceIds[1]],
-      evidenceIds: [sourceIds[0] ? `ev_${sourceIds[0]}` : 'ev_demo_1', sourceIds[2] ? `ev_${sourceIds[2]}` : 'ev_demo_3'],
-    },
-  ];
+/**
+ * Deterministic grounded paper builder. Real retrieved sources and real claims
+ * only — preserved for tests, offline assembly and fallback utilities. The
+ * production workflow uses the Gemini Writer/Reviewer (writerService.js).
+ *
+ * Signature is backward compatible: buildPaper(topic, sources, claims, isRevised, options)
+ * where `options` may be an options object or a legacy boolean (ignored).
+ */
+function buildPaper(topic, sources = [], claims = [], isRevised = false, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  return buildDeterministicPaper(topic, sources, claims, isRevised, opts);
 }
 
-function buildPaper(topic, sources, claims, isRevised, isDemo = false) {
-  const refs = sources.map((s, i) =>
-    isDemo
-      ? `[DEMO Ref ${i + 1}] ${(s.authors || ['Demo, A.']).join(', ')} (${s.year || 2024}). "${s.title}". Demo Source.`
-      : `[Ref ${i + 1}] "${s.title}". ${s.domain || 'Academic Source'} (${s.sourceType || 'academic'}). ${s.url}`
-  );
+// ─── Workflow helpers ───────────────────────────────────────────────────────
 
+function failSession(researchId, agentId, action, errorMessage, payload = {}) {
+  updateAgent(researchId, agentId, {
+    state: AGENT_STATES.ERROR,
+    action,
+    message: errorMessage,
+  });
+  updateResearch(researchId, {
+    status:       RESEARCH_STATUS.ERROR,
+    error:        errorMessage,
+    currentAgent: null,
+  });
+  fire(researchId, {
+    type:    EVENT_TYPES.ERROR,
+    agent:   agentId,
+    status:  AGENT_STATES.ERROR,
+    action,
+    message: errorMessage,
+    payload: { error: errorMessage, ...payload },
+  });
+}
+
+function buildReviewerFeedback(quality) {
+  const issues = Array.isArray(quality?.issues) && quality.issues.length > 0
+    ? quality.issues
+    : ['Polish sentence-level flow and make sure every paragraph carries an explicit source attribution.'];
   return {
-    title:        isDemo ? `[DEMO] ${topic}: A Systematic Analysis` : `${topic}: A Systematic Analysis`,
-    abstract:
-      (isDemo ? `[DEMO PAPER] ` : '') +
-      `This paper presents a systematic analysis of "${topic}". ` +
-      `Conducted by the Science Bots autonomous agent system${isDemo ? ' in demo mode' : ''}. ` +
-      (isDemo ? `All sources and findings are clearly marked as demo data. ` : `Synthesises evidence from ${sources.length} sources. `) +
-      (isRevised
-        ? 'This is the revised version incorporating reviewer feedback.'
-        : 'This is the initial draft pending final review.'),
-    introduction:
-      (isDemo ? `[DEMO] ` : '') +
-      `The field of "${topic}" has attracted significant scholarly attention. ` +
-      `This research synthesises available evidence to provide a structured overview of key ` +
-      `findings, methodologies, and future directions.` +
-      (isDemo ? ` NOTE: All content is generated by the Science Bots demo engine and does not represent real research.` : ''),
-    findings: isDemo
-      ? [
-          {
-            heading: '[DEMO] Finding 1: Core Trends',
-            content:
-              `Analysis of demo sources indicates a consistent pattern of development in "${topic}". ` +
-              `[DEMO Source 1] provides foundational evidence supporting this observation.`,
-          },
-          {
-            heading: '[DEMO] Finding 2: Methodological Approaches',
-            content:
-              `Multiple demo sources document varied methodological approaches. ` +
-              `[DEMO Source 2] highlights empirical results that align with theoretical frameworks.`,
-          },
-          {
-            heading: isRevised
-              ? '[DEMO] Finding 3: Expanded Evidence (Revised)'
-              : '[DEMO] Finding 3: Research Gaps',
-            content: isRevised
-              ? `Following reviewer feedback, this section has been strengthened with explicit reference ` +
-                `to [DEMO Source 4], which directly supports the key claim regarding research gaps.`
-              : `Current demo evidence identifies key research gaps warranting further exploration.`,
-          },
-        ]
-      : claims.slice(0, 3).map((c, i) => {
-          const isTargetedRevision = isRevised && (i === 2 || i === claims.length - 1);
-          const statusLabel = c.status === 'supported'
-            ? 'SUPPORTED'
-            : c.status === 'conflict'
-            ? 'CONFLICT'
-            : 'INSUFFICIENT EVIDENCE / UNVERIFIED';
-          return {
-            heading: `Finding ${i + 1}: ${c.text.substring(0, 50)}...`,
-            content: `${c.text}\nEvidence Assessment (${statusLabel}, ${Math.round((c.confidence || 0.8) * 100)}% confidence): ${c.summary || (c.status === 'supported' ? 'Corroborated by literature.' : 'Evidence is insufficient or indirect.')} [Cited Source IDs: ${(c.sourceIds || []).join(', ') || 'Literature'}]` +
-              (isTargetedRevision
-                ? `\n\n[Revised following reviewer verification: Evidence cross-referenced with ${sources.length} retrieved scholarly sources and citations re-validated.]`
-                : ''),
-          };
-        }),
-    analysis:
-      (isDemo ? `[DEMO] ` : '') +
-      `The convergence of evidence from ${sources.length} sources supports the conclusion ` +
-      `that "${topic}" is an actively evolving field with significant implications. ` +
-      (isRevised
-        ? 'Reviewer feedback has been incorporated to strengthen all key claims.'
-        : 'Initial analysis subject to revision based on reviewer feedback.'),
-    conclusion:
-      (isDemo ? `[DEMO] ` : '') +
-      `This systematic analysis demonstrates the Science Bots autonomous research workflow. ` +
-      `The agentic pipeline — Orchestrator → Researcher → Analyzer → Writer → Reviewer — ` +
-      `has successfully evaluated evidence and synthesised findings for: "${topic}".`,
-    references: refs,
-    claims:     claims,
-    metadata: {
-      generatedAt:  new Date().toISOString(),
-      agentSystem:  isDemo ? 'Science Bots v1.0 (Demo Mode)' : 'Science Bots v1.0 (Real Research)',
-      topic,
-      sourceCount:  sources.length,
-      claimCount:   claims.filter((c) => c.status === 'supported').length,
-      isRevised,
-      demo:         isDemo,
-    },
+    overallScore: quality?.overallScore ?? null,
+    status: quality?.status ?? 'unknown',
+    scores: quality?.scores ?? {},
+    issues: issues.slice(0, 12),
+    originality: quality?.originality
+      ? {
+          overlapRatio: quality.originality.overlapRatio,
+          longestMatchWords: quality.originality.longestMatchWords,
+          verbatimPassages: quality.originality.verbatimPassages?.slice(0, 3) || [],
+        }
+      : null,
+    writingStyle: quality?.writingStyle
+      ? {
+          clicheCount: quality.writingStyle.clicheCount,
+          clicheHits: quality.writingStyle.clicheHits?.slice(0, 8) || [],
+          styleScore: quality.writingStyle.styleScore,
+        }
+      : null,
   };
-}
-
-// ─── Claim builder (analyzer-level — not provider concern) ───────────────────
-
-function makeClaimId() {
-  return `clm_${crypto.randomUUID().replace(/-/g, '')}`;
 }
 
 // ─── Main workflow ────────────────────────────────────────────────────────────
 
 async function runWorkflow(researchId, topic) {
-  const nextClmId = makeClaimId;
+  const runController = registerRun(researchId);
 
-  // Mark session as running
-  updateResearch(researchId, { status: RESEARCH_STATUS.RUNNING });
-
-  // ══════════════════════════════════════════════════════════════════════
-  // STEP 1 — ORCHESTRATOR: plan and route to researcher
-  // ══════════════════════════════════════════════════════════════════════
-  await delay(800);
-  await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.WORKING,
-    'planning', 'Planning the research workflow...');
-  await delay(1400);
-
-  await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.WORKING,
-    'routing', 'Routing to Researcher agent to begin evidence gathering.');
-  await delay(800);
-
-  await handoff(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_IDS.RESEARCHER,
-    'Orchestrator → Researcher: Begin initial evidence search.');
-
-  // ══════════════════════════════════════════════════════════════════════
-  // STEP 2 — RESEARCHER: first pass (3 sources)
-  // ══════════════════════════════════════════════════════════════════════
-  await agentUpdate(researchId, AGENT_IDS.RESEARCHER, AGENT_STATES.WORKING,
-    'searching', 'Searching academic sources...');
-  await delay(1500);
-
-  await agentUpdate(researchId, AGENT_IDS.RESEARCHER, AGENT_STATES.TOOL_CALLING,
-    'fetching', 'Retrieving source metadata...');
-  await delay(1000);
-
-  // Delegate to the configured research provider (demo or real)
-  const providerResult = await providerSearch({
-    topic,
-    existingSources: [],
-    pass: 'initial',
+  // Local cancellable delay shadows the module-level delay for this run.
+  // Cancellation rejects the pending sleep immediately via cancelResearch().
+  const sleep = (ms) => new Promise((resolve, reject) => {
+    if (runController.cancelled) {
+      reject(new ResearchCancelledError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      runController.currentReject = null;
+      resolve();
+    }, ms);
+    runController.currentReject = () => {
+      clearTimeout(timer);
+      reject(new ResearchCancelledError());
+    };
   });
 
-  const {
-    sources: initialSources = [],
-    claims: initialClaims = [],
-    usedFallback = false,
-    mode = 'demo',
-    error: providerError,
-    fallbackReason,
-  } = providerResult;
+  const ensureActive = () => {
+    if (runController.cancelled) throw new ResearchCancelledError();
+  };
 
-  // Real mode only if provider was real AND did not fallback to demo
-  const isDemo = mode === 'demo' || usedFallback;
+  try {
+    const session = getResearch(researchId);
+    if (!session) throw new Error(`Research session ${researchId} not found.`);
 
-  if (usedFallback) {
-    console.warn(`[AgentEngine] Real search failed (${fallbackReason}), fallback to demo activated.`);
-    fire(researchId, {
-      type:    EVENT_TYPES.AGENT_UPDATE,
-      agent:   AGENT_IDS.RESEARCHER,
-      status:  AGENT_STATES.WORKING,
-      action:  'fallback_to_demo',
-      message: `Real research provider failed (${fallbackReason || 'error'}). Safely falling back to demo mode.`,
-      payload: { fallback: true, reason: fallbackReason },
-    });
-  }
+    const style = normalizeStyle(session.style || session.options?.style || 'ieee');
+    const writerOptions = {
+      style,
+      authorName: session.options?.authorName || 'Science Bots Research Team',
+      affiliation: session.options?.affiliation || 'Autonomous Research Laboratory',
+    };
+    const styleMeta = getStyleMeta(style);
 
-  // If real mode and no sources were returned, fail honestly without fabricating demo data
-  if (!isDemo && initialSources.length === 0) {
-    const errorMsg = providerError
-      ? `Real research provider failed: ${providerError}`
-      : `No scholarly sources found on OpenAlex for topic: "${topic}".`;
+    // Mark session as running and strictly real
+    updateResearch(researchId, { status: RESEARCH_STATUS.RUNNING, mode: 'real' });
 
-    console.warn(`[AgentEngine] Real search returned 0 sources for session ${researchId}: ${errorMsg}`);
-    await agentUpdate(researchId, AGENT_IDS.RESEARCHER, AGENT_STATES.ERROR,
-      'search_failed', errorMsg);
-
-    updateResearch(researchId, {
-      status:       RESEARCH_STATUS.ERROR,
-      currentAgent: null,
-    });
-
-    fire(researchId, {
-      type:    EVENT_TYPES.ERROR,
-      agent:   AGENT_IDS.RESEARCHER,
-      status:  AGENT_STATES.ERROR,
-      action:  'no_sources_found',
-      message: errorMsg,
-      payload: { topic, error: providerError ?? 'Zero sources returned' },
-    });
-    return;
-  }
-
-  for (const source of initialSources) {
-    addSource(researchId, source);
-    fire(researchId, {
-      type:    EVENT_TYPES.SOURCE_FOUND,
-      agent:   AGENT_IDS.RESEARCHER,
-      status:  AGENT_STATES.WORKING,
-      action:  'source_found',
-      message: `Found source: "${source.title}"`,
-      payload: source,
-    });
-    await delay(700);
-  }
-
-  await agentUpdate(researchId, AGENT_IDS.RESEARCHER, AGENT_STATES.COMPLETED,
-    'search_complete',
-    isDemo
-      ? `Initial search complete. Found ${initialSources.length} demo sources.`
-      : `Initial search complete. Found ${initialSources.length} external sources.`);
-  await delay(700);
-
-  await handoff(researchId, AGENT_IDS.RESEARCHER, AGENT_IDS.ANALYZER,
-    'Researcher → Analyzer: Initial sources ready for evaluation.');
-
-  let claims = [];
-
-  if (isDemo) {
     // ══════════════════════════════════════════════════════════════════════
-    // DEMO MODE: Deterministic 49-event workflow execution
+    // STEP 1 — ORCHESTRATOR: plan and route to researcher
     // ══════════════════════════════════════════════════════════════════════
-    await agentUpdate(researchId, AGENT_IDS.ANALYZER, AGENT_STATES.VERIFYING,
-      'evaluating_evidence', 'Evaluating evidence and checking claims...');
-    await delay(1500);
-
-    await agentUpdate(researchId, AGENT_IDS.ANALYZER, AGENT_STATES.VERIFYING,
-      'cross_referencing', 'Cross-referencing sources for consistency...');
-    await delay(1200);
-
-    // Intentional feedback loop #1 — insufficient evidence
-    fire(researchId, {
-      type:    EVENT_TYPES.INSUFFICIENT_EVIDENCE,
-      agent:   AGENT_IDS.ANALYZER,
-      status:  AGENT_STATES.VERIFYING,
-      action:  'insufficient_evidence',
-      message: 'Additional evidence is required for one key claim.',
-      payload: {
-        claim: 'Research gap analysis (Finding 3) requires a stronger supporting source.',
-      },
-    });
-    await delay(1000);
-
-    // Orchestrator re-routes
+    await sleep(350);
     await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.WORKING,
-      'rerouting',
-      'Orchestrator: Insufficient evidence detected — rerouting to Researcher for additional search.');
-    await delay(700);
+      'planning', `Planning a real literature-based study (${styleMeta.label} style)...`);
+    await sleep(450);
 
-    await handoff(researchId, AGENT_IDS.ANALYZER, AGENT_IDS.RESEARCHER,
-      'Analyzer → Researcher: Please expand the search with supplementary evidence.');
+    await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.WORKING,
+      'routing', 'Routing to Researcher agent to retrieve scholarly literature.');
+    await sleep(350);
 
-    // STEP 4 — RESEARCHER: second pass (1 supplementary source)
+    await handoff(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_IDS.RESEARCHER,
+      'Orchestrator → Researcher: Begin scholarly literature search on OpenAlex/Crossref.');
+
+    // ══════════════════════════════════════════════════════════════════════
+    // STEP 2 — RESEARCHER: retrievable scholarly corpus (OpenAlex / Crossref)
+    // ══════════════════════════════════════════════════════════════════════
     await agentUpdate(researchId, AGENT_IDS.RESEARCHER, AGENT_STATES.WORKING,
-      'searching', 'Searching for additional supporting evidence...');
-    await delay(1400);
+      'searching', `Searching scholarly literature for "${topic}"...`);
+    await sleep(400);
 
-    const currentSourcesSnap = getResearch(researchId)?.sources ?? [];
-    const { sources: suppSources } = await providerSearch({
+    await agentUpdate(researchId, AGENT_IDS.RESEARCHER, AGENT_STATES.TOOL_CALLING,
+      'fetching', 'Retrieving source metadata and abstracts (OpenAlex / Crossref)...');
+    await sleep(350);
+
+    const providerResult = await providerSearch({
       topic,
-      existingSources: currentSourcesSnap,
-      pass: 'supplementary',
+      existingSources: [],
+      pass: 'initial',
     });
+    ensureActive();
 
-    for (const suppSource of suppSources) {
-      addSource(researchId, suppSource);
+    const {
+      sources: initialSources = [],
+      claims: initialClaims = [],
+      error: providerError,
+      databases: initialDatabases = ['OpenAlex'],
+      retrievedCandidates: initialRetrieved = 0,
+    } = providerResult || {};
+
+    if (providerError || initialSources.length === 0) {
+      const errorMsg = providerError
+        ? `Real literature retrieval failed: ${providerError}`
+        : `No sufficiently relevant scholarly sources were found for topic: "${topic}". Try a more specific academic topic.`;
+      console.warn(`[AgentEngine] Retrieval failed for session ${researchId}: ${errorMsg}`);
+      failSession(researchId, AGENT_IDS.RESEARCHER, 'search_failed', errorMsg, {
+        topic,
+        error: providerError ?? 'Zero relevant sources returned',
+      });
+      return;
+    }
+
+    const databasesUsed = new Set(initialDatabases);
+    let retrievedCandidateCount = initialRetrieved || initialSources.length;
+
+    for (const source of initialSources) {
+      addSource(researchId, source);
       fire(researchId, {
         type:    EVENT_TYPES.SOURCE_FOUND,
         agent:   AGENT_IDS.RESEARCHER,
         status:  AGENT_STATES.WORKING,
         action:  'source_found',
-        message: `Found supplementary source: "${suppSource.title}"`,
-        payload: suppSource,
+        message: `Found source: "${source.title}"`,
+        payload: source,
       });
-      await delay(700);
+      await sleep(160);
     }
 
     await agentUpdate(researchId, AGENT_IDS.RESEARCHER, AGENT_STATES.COMPLETED,
-      'search_complete', 'Supplementary search complete. Additional source located.');
-    await delay(700);
+      'search_complete',
+      `Initial search complete. Retrieved ${initialSources.length} relevant scholarly sources from ${[...databasesUsed].join(', ')}.`);
+    await sleep(300);
 
     await handoff(researchId, AGENT_IDS.RESEARCHER, AGENT_IDS.ANALYZER,
-      'Researcher → Analyzer: Expanded source set ready for re-evaluation.');
+      'Researcher → Analyzer: Initial sources ready for claim verification.');
 
-    // STEP 5 — ANALYZER: second pass → claims verified
-    await agentUpdate(researchId, AGENT_IDS.ANALYZER, AGENT_STATES.VERIFYING,
-      'validating', 'Validating the expanded evidence set...');
-    await delay(1400);
-
-    await agentUpdate(researchId, AGENT_IDS.ANALYZER, AGENT_STATES.VERIFYING,
-      'building_claims', 'Building and verifying claims from all sources...');
-    await delay(1200);
-
-    const allCollectedSources = getResearch(researchId)?.sources ?? [];
-    const allSourceIds = allCollectedSources.map((s) => s.id);
-    claims = buildClaims(topic, allSourceIds, nextClmId);
-
-    for (const claim of claims) {
-      claim.status = 'supported';
-      addClaim(researchId, claim);
-      fire(researchId, {
-        type:    EVENT_TYPES.CLAIM_VERIFIED,
-        agent:   AGENT_IDS.ANALYZER,
-        status:  AGENT_STATES.VERIFYING,
-        action:  'claim_verified',
-        message: `Claim verified: "${claim.text.substring(0, 80)}…"`,
-        payload: claim,
-      });
-      await delay(700);
-    }
-
-    await agentUpdate(researchId, AGENT_IDS.ANALYZER, AGENT_STATES.COMPLETED,
-      'analysis_complete',
-      `Analysis complete. ${claims.length} claims verified. Sufficient evidence confirmed.`);
-    await delay(700);
-
-    await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.WORKING,
-      'routing', 'Orchestrator: Evidence sufficient — routing to Writer to draft the paper.');
-    await delay(600);
-
-    await handoff(researchId, AGENT_IDS.ANALYZER, AGENT_IDS.WRITER,
-      'Analyzer → Writer: Evidence verified. Begin drafting the research paper.');
-  } else {
     // ══════════════════════════════════════════════════════════════════════
-    // REAL MODE: AI Analyzer with Gemini 3.8 Flash & Agentic Feedback Loop
+    // STEP 3–5 — ANALYZER: Gemini claim verification with supplementary loop
     // ══════════════════════════════════════════════════════════════════════
-    const MAX_RESEARCH_PASSES = 3;
+    const MAX_RESEARCH_PASSES = 2;
     let researchPass = 1;
     let currentClaims = [...initialClaims];
     let evaluations = [];
@@ -446,12 +368,11 @@ async function runWorkflow(researchId, topic) {
         'evaluating_evidence',
         `Evaluating research claims against evidence with Gemini (Pass ${researchPass}/${MAX_RESEARCH_PASSES})...`
       );
-      await delay(1200);
+      await sleep(350);
 
       const sessionSnap = getResearch(researchId);
       const allSourcesSoFar = sessionSnap?.sources ?? initialSources;
 
-      // Analyze claims with Gemini 3.8 Flash
       try {
         evaluations = await analyzeClaims({
           topic,
@@ -460,49 +381,28 @@ async function runWorkflow(researchId, topic) {
         });
       } catch (analyzerErr) {
         console.error(`[AgentEngine] Analyzer failed in session ${researchId}:`, analyzerErr.message);
-        await agentUpdate(
-          researchId,
-          AGENT_IDS.ANALYZER,
-          AGENT_STATES.ERROR,
-          'analysis_failed',
-          analyzerErr.message
-        );
-
-        updateResearch(researchId, {
-          status:       RESEARCH_STATUS.ERROR,
-          currentAgent: null,
-        });
-
-        fire(researchId, {
-          type:    EVENT_TYPES.ERROR,
-          agent:   AGENT_IDS.ANALYZER,
-          status:  AGENT_STATES.ERROR,
-          action:  'analysis_error',
-          message: analyzerErr.message,
-          payload: { error: analyzerErr.message },
-        });
+        failSession(researchId, AGENT_IDS.ANALYZER, 'analysis_error', analyzerErr.message);
         return;
       }
+      ensureActive();
 
       const insufficientEvals = evaluations.filter((e) => e.status === 'insufficient');
 
-      // Trigger feedback loop if evidence is insufficient and passes remain
       if (insufficientEvals.length > 0 && researchPass < MAX_RESEARCH_PASSES) {
         fire(researchId, {
           type:    EVENT_TYPES.INSUFFICIENT_EVIDENCE,
           agent:   AGENT_IDS.ANALYZER,
           status:  AGENT_STATES.VERIFYING,
           action:  'insufficient_evidence',
-          message: `Insufficient evidence for ${insufficientEvals.length} claim(s). Requesting supplementary research.`,
+          message: `Insufficient evidence for ${insufficientEvals.length} claim(s). Requesting supplementary literature.`,
           payload: {
             insufficientCount: insufficientEvals.length,
             claimId:           insufficientEvals[0]?.claimId,
             issue:             insufficientEvals[0]?.summary || 'Additional evidence required.',
           },
         });
-        await delay(1000);
+        await sleep(350);
 
-        // Orchestrator routes back to Researcher
         await agentUpdate(
           researchId,
           AGENT_IDS.ORCHESTRATOR,
@@ -510,7 +410,7 @@ async function runWorkflow(researchId, topic) {
           'rerouting',
           `Orchestrator: Insufficient evidence — rerouting to Researcher for supplementary pass (${researchPass + 1}/${MAX_RESEARCH_PASSES}).`
         );
-        await delay(700);
+        await sleep(300);
 
         await handoff(
           researchId,
@@ -519,7 +419,6 @@ async function runWorkflow(researchId, topic) {
           `Analyzer → Researcher: Search supplementary evidence for pass ${researchPass + 1}.`
         );
 
-        // Researcher executes supplementary pass
         researchPass++;
         await agentUpdate(
           researchId,
@@ -528,14 +427,25 @@ async function runWorkflow(researchId, topic) {
           'searching',
           `Searching scholarly sources for supplementary evidence (Pass ${researchPass})...`
         );
-        await delay(1200);
+        await sleep(300);
 
         const currentSourcesSnap = getResearch(researchId)?.sources ?? [];
-        const { sources: suppSources, claims: suppClaims = [] } = await providerSearch({
-          topic,
-          existingSources: currentSourcesSnap,
-          pass: 'supplementary',
-        });
+        let suppSources = [];
+        let suppClaims = [];
+        try {
+          const suppResult = await providerSearch({
+            topic,
+            existingSources: currentSourcesSnap,
+            pass: 'supplementary',
+          });
+          suppSources = suppResult?.sources || [];
+          suppClaims = suppResult?.claims || [];
+          if (Array.isArray(suppResult?.databases)) suppResult.databases.forEach((d) => databasesUsed.add(d));
+          if (suppResult?.retrievedCandidates) retrievedCandidateCount += suppResult.retrievedCandidates;
+        } catch (suppErr) {
+          console.warn(`[AgentEngine] Supplementary search failed: ${suppErr.message}`);
+        }
+        ensureActive();
 
         for (const suppSource of suppSources) {
           addSource(researchId, suppSource);
@@ -547,10 +457,9 @@ async function runWorkflow(researchId, topic) {
             message: `Found supplementary source: "${suppSource.title}"`,
             payload: suppSource,
           });
-          await delay(700);
+          await sleep(160);
         }
 
-        // Incorporate any supplementary claims and attach supplementary sources to pending claims
         for (const sc of suppClaims) {
           if (!currentClaims.some((c) => c.id === sc.id)) {
             currentClaims.push(sc);
@@ -571,7 +480,7 @@ async function runWorkflow(researchId, topic) {
           'search_complete',
           `Supplementary search complete. Located ${suppSources.length} additional source(s).`
         );
-        await delay(700);
+        await sleep(300);
 
         await handoff(
           researchId,
@@ -580,7 +489,6 @@ async function runWorkflow(researchId, topic) {
           'Researcher → Analyzer: Expanded source set ready for re-evaluation.'
         );
       } else {
-        // Sufficient evidence obtained OR maximum passes reached
         break;
       }
     }
@@ -593,7 +501,7 @@ async function runWorkflow(researchId, topic) {
       'finalizing_analysis',
       'Finalizing claim evaluations and verifying evidence consistency...'
     );
-    await delay(1000);
+    await sleep(350);
 
     const verifiedClaims = [];
     for (const evalItem of evaluations) {
@@ -611,7 +519,7 @@ async function runWorkflow(researchId, topic) {
         summary:     evalItem.summary,
       };
 
-      // Strict grounding: Never mark a claim supported if evidence or source count is 0
+      // Strict grounding: never mark a claim supported without evidence + sources
       if (updatedClaim.status === 'supported' && (updatedClaim.evidenceIds.length === 0 || updatedClaim.sourceIds.length === 0)) {
         updatedClaim.status = 'insufficient';
         updatedClaim.evidenceIds = [];
@@ -624,6 +532,16 @@ async function runWorkflow(researchId, topic) {
       addClaim(researchId, updatedClaim);
       verifiedClaims.push(updatedClaim);
 
+      const payload = {
+        claimId:     updatedClaim.id,
+        text:        updatedClaim.text,
+        status:      updatedClaim.status,
+        confidence:  updatedClaim.confidence,
+        sourceIds:   updatedClaim.sourceIds,
+        evidenceIds: updatedClaim.evidenceIds,
+        summary:     updatedClaim.summary,
+      };
+
       if (updatedClaim.status === 'supported') {
         fire(researchId, {
           type:    EVENT_TYPES.CLAIM_VERIFIED,
@@ -631,14 +549,7 @@ async function runWorkflow(researchId, topic) {
           status:  AGENT_STATES.VERIFYING,
           action:  'claim_verified',
           message: `Claim verified (${Math.round(updatedClaim.confidence * 100)}% conf, ${updatedClaim.evidenceIds.length} evidence): "${(claim.text || '').substring(0, 80)}…"`,
-          payload: {
-            claimId:     updatedClaim.id,
-            status:      'supported',
-            confidence:  updatedClaim.confidence,
-            sourceIds:   updatedClaim.sourceIds,
-            evidenceIds: updatedClaim.evidenceIds,
-            summary:     updatedClaim.summary,
-          },
+          payload,
         });
       } else if (updatedClaim.status === 'conflict') {
         fire(researchId, {
@@ -647,14 +558,7 @@ async function runWorkflow(researchId, topic) {
           status:  AGENT_STATES.VERIFYING,
           action:  'conflict_detected',
           message: `Conflicting evidence detected: "${(claim.text || '').substring(0, 80)}…"`,
-          payload: {
-            claimId:     updatedClaim.id,
-            status:      'conflict',
-            confidence:  updatedClaim.confidence,
-            sourceIds:   updatedClaim.sourceIds,
-            evidenceIds: updatedClaim.evidenceIds,
-            summary:     updatedClaim.summary,
-          },
+          payload,
         });
       } else {
         fire(researchId, {
@@ -663,38 +567,31 @@ async function runWorkflow(researchId, topic) {
           status:  AGENT_STATES.VERIFYING,
           action:  'insufficient_evidence_final',
           message: `Evidence remains insufficient for: "${(claim.text || '').substring(0, 80)}…"`,
-          payload: {
-            claimId:     updatedClaim.id,
-            status:      'insufficient',
-            confidence:  updatedClaim.confidence,
-            sourceIds:   updatedClaim.sourceIds,
-            evidenceIds: updatedClaim.evidenceIds,
-            summary:     updatedClaim.summary,
-          },
+          payload,
         });
       }
-      await delay(700);
+      await sleep(120);
     }
 
-    const supportedCount = verifiedClaims.filter((c) => c.status === 'supported').length;
+    const claims = verifiedClaims;
+    const supportedCount = claims.filter((c) => c.status === 'supported').length;
     await agentUpdate(
       researchId,
       AGENT_IDS.ANALYZER,
       AGENT_STATES.COMPLETED,
       'analysis_complete',
-      `Analysis complete. ${supportedCount}/${verifiedClaims.length} claims verified.`
+      `Analysis complete. ${supportedCount}/${claims.length} claims verified.`
     );
-    await delay(700);
+    await sleep(300);
 
-    // Orchestrator routes to Writer
     await agentUpdate(
       researchId,
       AGENT_IDS.ORCHESTRATOR,
       AGENT_STATES.WORKING,
       'routing',
-      'Orchestrator: Evidence verified — routing to Writer to draft the paper.'
+      'Orchestrator: Evidence verified — routing to Writer to draft the manuscript.'
     );
-    await delay(600);
+    await sleep(250);
 
     await handoff(
       researchId,
@@ -703,193 +600,291 @@ async function runWorkflow(researchId, topic) {
       'Analyzer → Writer: Evidence verified. Begin drafting the research paper.'
     );
 
-    claims = verifiedClaims;
-  }
+    // ══════════════════════════════════════════════════════════════════════
+    // STEP 6 — WRITER: grounded manuscript draft (Gemini)
+    // ══════════════════════════════════════════════════════════════════════
+    await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
+      'drafting', `Drafting the ${styleMeta.label} manuscript from verified evidence...`);
+    await sleep(350);
 
-  // ══════════════════════════════════════════════════════════════════════
-  // STEP 6 — WRITER: first draft
-  // ══════════════════════════════════════════════════════════════════════
-  await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
-    'drafting', 'Drafting the research paper from verified evidence...');
-  await delay(1800);
+    await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
+      'structuring',
+      'Structuring sections: Introduction, Related Work, Methodology, Results, Discussion, Limitations, Conclusion...');
+    await sleep(250);
 
-  await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
-    'structuring',
-    'Structuring sections: Introduction, Findings, Analysis, Conclusion...');
-  await delay(1400);
+    const currentSession = getResearch(researchId);
+    const allSources = currentSession.sources;
+    const searchMeta = {
+      databases: [...databasesUsed],
+      query: topic,
+      retrievedCount: retrievedCandidateCount,
+    };
 
-  const currentSession = getResearch(researchId);
-  const allSources     = currentSession.sources;
-  const draftPaper     = buildPaper(topic, allSources, claims, false, isDemo);
-  setPaper(researchId, draftPaper);
+    let draftPaper;
+    try {
+      draftPaper = await generatePaper({
+        topic,
+        sources: allSources,
+        claims,
+        options: writerOptions,
+        searchMeta,
+      });
+    } catch (writerErr) {
+      console.error(`[AgentEngine] Writer draft failed in session ${researchId}:`, writerErr.message);
+      failSession(researchId, AGENT_IDS.WRITER, 'writing_failed', writerErr.message);
+      return;
+    }
+    ensureActive();
 
-  fire(researchId, {
-    type:    EVENT_TYPES.PAPER_UPDATED,
-    agent:   AGENT_IDS.WRITER,
-    status:  AGENT_STATES.WORKING,
-    action:  'paper_updated',
-    message: 'Initial draft complete. Paper structure finalised.',
-    payload: { sections: Object.keys(draftPaper), demo: isDemo },
-  });
-  await delay(800);
+    setPaper(researchId, draftPaper);
 
-  await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.COMPLETED,
-    'draft_complete', 'Initial draft complete. Forwarding to Reviewer.');
-  await delay(700);
-
-  await handoff(researchId, AGENT_IDS.WRITER, AGENT_IDS.REVIEWER,
-    'Writer → Reviewer: Initial draft ready for review.');
-
-  // ══════════════════════════════════════════════════════════════════════
-  // STEP 7 — REVIEWER: first pass → revision required (feedback loop)
-  // ══════════════════════════════════════════════════════════════════════
-  await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.VERIFYING,
-    'reviewing', 'Reviewing claims, citations, and consistency...');
-  await delay(1400);
-
-  await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.VERIFYING,
-    'checking_citations', 'Checking citation coverage and claim support...');
-  await delay(1200);
-
-  // Intentional feedback loop #2 — revision required based on actual paper state
-  const targetFindingNum = isDemo ? 3 : Math.min(3, Math.max(1, claims.length));
-  const issueMsg = isDemo
-    ? 'Finding 3 needs an explicit reference to the supplementary source.'
-    : `Finding ${targetFindingNum} requires explicit citation verification.`;
-
-  fire(researchId, {
-    type:    EVENT_TYPES.REVISION_REQUIRED,
-    agent:   AGENT_IDS.REVIEWER,
-    status:  AGENT_STATES.VERIFYING,
-    action:  'revision_required',
-    message: isDemo
-      ? 'One claim requires clearer supporting evidence.'
-      : `Finding ${targetFindingNum} requires explicit citation verification.`,
-    payload: {
-      issue:    issueMsg,
-      severity: 'minor',
-    },
-  });
-  await delay(1000);
-
-  // Orchestrator re-routes
-  await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.WORKING,
-    'rerouting',
-    'Orchestrator: Revision required — rerouting to Writer for targeted revision.');
-  await delay(600);
-
-  await handoff(researchId, AGENT_IDS.REVIEWER, AGENT_IDS.WRITER,
-    `Reviewer → Writer: Please strengthen Finding ${targetFindingNum} with explicit citation evidence.`);
-
-  // ══════════════════════════════════════════════════════════════════════
-  // STEP 8 — WRITER: revision
-  // ══════════════════════════════════════════════════════════════════════
-  await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
-    'revising', 'Revising the paper based on reviewer feedback...');
-  await delay(1400);
-
-  await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
-    'incorporating_feedback', `Incorporating reviewer feedback into Finding ${targetFindingNum}...`);
-  await delay(1200);
-
-  const revisedPaper = buildPaper(topic, allSources, claims, true, isDemo);
-  setPaper(researchId, revisedPaper);
-
-  fire(researchId, {
-    type:    EVENT_TYPES.PAPER_UPDATED,
-    agent:   AGENT_IDS.WRITER,
-    status:  AGENT_STATES.WORKING,
-    action:  'paper_updated',
-    message: isDemo
-      ? 'Paper revised. Finding 3 strengthened with supplementary evidence.'
-      : `Paper revised. Finding ${targetFindingNum} strengthened with verified citation evidence.`,
-    payload: { revisedSection: `findings[${targetFindingNum - 1}]`, demo: isDemo },
-  });
-  await delay(800);
-
-  await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.COMPLETED,
-    'revision_complete', 'Revision complete. Returning to Reviewer for final approval.');
-  await delay(700);
-
-  await handoff(researchId, AGENT_IDS.WRITER, AGENT_IDS.REVIEWER,
-    'Writer → Reviewer: Revised paper ready for final review.');
-
-  // ══════════════════════════════════════════════════════════════════════
-  // STEP 9 — REVIEWER: final pass → approved
-  // ══════════════════════════════════════════════════════════════════════
-  await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.VERIFYING,
-    'final_review', 'Performing final verification...');
-  await delay(1400);
-
-  // Final claim verifications: ONLY re-confirm claims that are actually supported with evidence!
-  const supportedClaims = claims.filter(
-    (c) => c.status === 'supported' && Array.isArray(c.evidenceIds) && c.evidenceIds.length > 0
-  );
-  for (const claim of supportedClaims.slice(0, 2)) {
     fire(researchId, {
-      type:    EVENT_TYPES.CLAIM_VERIFIED,
-      agent:   AGENT_IDS.REVIEWER,
-      status:  AGENT_STATES.VERIFYING,
-      action:  'final_claim_verified',
-      message: `Final verification passed: "${claim.text.substring(0, 80)}…"`,
+      type:    EVENT_TYPES.PAPER_UPDATED,
+      agent:   AGENT_IDS.WRITER,
+      status:  AGENT_STATES.WORKING,
+      action:  'paper_updated',
+      message: `Initial manuscript draft complete (${draftPaper.metadata?.wordCount || 0} words, ${styleMeta.label} style).`,
       payload: {
-        claimId:     claim.id,
-        verifiedBy:  AGENT_IDS.REVIEWER,
-        status:      'supported',
-        evidenceIds: claim.evidenceIds,
-        sourceIds:   claim.sourceIds,
+        stage: 'draft',
+        sections: draftPaper.sections.map((s) => s.title),
+        citationStyle: style,
+        wordCount: draftPaper.metadata?.wordCount || 0,
+        qualityScore: draftPaper.quality?.overallScore ?? null,
+        isRevised: false,
       },
     });
-    await delay(600);
+    await sleep(300);
+
+    await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.COMPLETED,
+      'draft_complete', 'Initial draft complete. Forwarding to Reviewer for scholarly audit.');
+    await sleep(250);
+
+    await handoff(researchId, AGENT_IDS.WRITER, AGENT_IDS.REVIEWER,
+      'Writer → Reviewer: Initial draft ready for review.');
+
+    // ══════════════════════════════════════════════════════════════════════
+    // STEP 7–9 — REVIEWER audit → WRITER revision → REVIEWER final approval
+    // ══════════════════════════════════════════════════════════════════════
+    await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.VERIFYING,
+      'reviewing', 'Auditing the draft for citation integrity, grounding, originality, and writing quality...');
+    await sleep(350);
+
+    await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.VERIFYING,
+      'checking_citations', 'Checking citation coverage, quote overlap, statistical traceability and AI-writing markers...');
+    await sleep(300);
+
+    const draftQuality = draftPaper.quality || auditPaper(draftPaper, allSources, claims, { style, topic });
+    const hasBlockingIssues =
+      draftQuality.issues.length > 0 ||
+      draftQuality.scores.citations < 100 ||
+      draftQuality.scores.grounding < 95 ||
+      draftQuality.scores.writingStyle < 90;
+    const needsRevision = hasBlockingIssues || !draftPaper.metadata?.isRevised;
+
+    let finalPaper = draftPaper;
+    let revisionApplied = false;
+
+    if (needsRevision) {
+      const reviewerFeedback = buildReviewerFeedback(draftQuality);
+      const primaryIssue = reviewerFeedback.issues[0];
+
+      fire(researchId, {
+        type:    EVENT_TYPES.REVISION_REQUIRED,
+        agent:   AGENT_IDS.REVIEWER,
+        status:  AGENT_STATES.VERIFYING,
+        action:  'revision_required',
+        message: primaryIssue,
+        payload: {
+          issue: primaryIssue,
+          issues: reviewerFeedback.issues.slice(0, 6),
+          severity: draftQuality.overallScore < 70 ? 'major' : 'minor',
+          scores: reviewerFeedback.scores,
+          overallScore: reviewerFeedback.overallScore,
+        },
+      });
+      await sleep(300);
+
+      await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.WORKING,
+        'rerouting',
+        'Orchestrator: Revision required — rerouting to Writer for a targeted revision pass.');
+      await sleep(200);
+
+      await handoff(researchId, AGENT_IDS.REVIEWER, AGENT_IDS.WRITER,
+        'Reviewer → Writer: Please revise the manuscript according to the audit feedback.');
+
+      await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
+        'revising', 'Revising the manuscript based on reviewer audit feedback...');
+      await sleep(300);
+
+      await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.WORKING,
+        'incorporating_feedback',
+        `Addressing: ${String(primaryIssue).slice(0, 110)}`);
+      await sleep(200);
+
+      try {
+        finalPaper = await revisePaper({
+          topic,
+          sources: allSources,
+          claims,
+          options: writerOptions,
+          searchMeta,
+          draftPaper,
+          reviewerFeedback,
+        });
+        revisionApplied = true;
+      } catch (revErr) {
+        console.warn(`[AgentEngine] Writer revision failed; keeping audited draft: ${revErr.message}`);
+        finalPaper = {
+          ...draftPaper,
+          metadata: {
+            ...draftPaper.metadata,
+            revisionError: revErr.message,
+            revisionNote: 'Revision pass failed; audited draft retained.',
+          },
+        };
+      }
+      ensureActive();
+
+      setPaper(researchId, finalPaper);
+
+      fire(researchId, {
+        type:    EVENT_TYPES.PAPER_UPDATED,
+        agent:   AGENT_IDS.WRITER,
+        status:  AGENT_STATES.WORKING,
+        action:  'paper_updated',
+        message: revisionApplied
+          ? `Manuscript revised. Quality score: ${finalPaper.quality?.overallScore ?? '—'}/100.`
+          : 'Revision pass did not complete; audited draft retained for final review.',
+        payload: {
+          stage: 'revised',
+          citationStyle: style,
+          wordCount: finalPaper.metadata?.wordCount || 0,
+          qualityScore: finalPaper.quality?.overallScore ?? null,
+          isRevised: Boolean(finalPaper.metadata?.isRevised),
+          revisionError: finalPaper.metadata?.revisionError || null,
+        },
+      });
+      await sleep(300);
+
+      await agentUpdate(researchId, AGENT_IDS.WRITER, AGENT_STATES.COMPLETED,
+        'revision_complete', 'Revision pass complete. Returning to Reviewer for final approval.');
+      await sleep(250);
+
+      await handoff(researchId, AGENT_IDS.WRITER, AGENT_IDS.REVIEWER,
+        'Writer → Reviewer: Revised manuscript ready for final review.');
+    }
+
+    // Final reviewer verification pass
+    await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.VERIFYING,
+      'final_review', 'Performing final verification of citations, claims and integrity metrics...');
+    await sleep(350);
+
+    const finalSources = getResearch(researchId)?.sources ?? allSources;
+    const finalQuality = finalPaper.quality || auditPaper(finalPaper, finalSources, claims, { style, topic });
+    finalPaper.quality = finalQuality;
+
+    const supportedClaims = claims.filter(
+      (c) => c.status === 'supported' && Array.isArray(c.evidenceIds) && c.evidenceIds.length > 0
+    );
+    for (const claim of supportedClaims.slice(0, 3)) {
+      fire(researchId, {
+        type:    EVENT_TYPES.CLAIM_VERIFIED,
+        agent:   AGENT_IDS.REVIEWER,
+        status:  AGENT_STATES.VERIFYING,
+        action:  'final_claim_verified',
+        message: `Final verification passed: "${claim.text.substring(0, 80)}…"`,
+        payload: {
+          claimId:     claim.id,
+          verifiedBy:  AGENT_IDS.REVIEWER,
+          status:      'supported',
+          evidenceIds: claim.evidenceIds,
+          sourceIds:   claim.sourceIds,
+        },
+      });
+      await sleep(120);
+    }
+
+    const approvalMsg = finalQuality.grounded
+      ? `Manuscript approved (quality ${finalQuality.overallScore}/100, ${finalQuality.citations.citedSources}/${finalQuality.citations.totalSources} references cited, ${supportedClaims.length} verified claim(s)).`
+      : `Manuscript finalized with caveats (quality ${finalQuality.overallScore}/100). Review the integrity report before submission.`;
+
+    await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.COMPLETED,
+      'approved', approvalMsg);
+    await sleep(250);
+
+    await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.COMPLETED,
+      'workflow_complete', 'Research workflow complete. Manuscript approved and ready.');
+    await sleep(200);
+
+    updateResearch(researchId, {
+      status:       RESEARCH_STATUS.COMPLETED,
+      currentAgent: null,
+    });
+
+    fire(researchId, {
+      type:    EVENT_TYPES.PAPER_COMPLETED,
+      agent:   AGENT_IDS.REVIEWER,
+      status:  AGENT_STATES.COMPLETED,
+      action:  'paper_completed',
+      message: 'Research paper is complete and ready for viewing.',
+      to:      null,
+      payload: {
+        researchId,
+        topic,
+        sourceCount: finalSources.length,
+        claimCount:  claims.length,
+        supportedClaimCount: supportedClaims.length,
+        status:      'completed',
+        demo:        false,
+        citationStyle: style,
+        quality: {
+          overallScore: finalQuality.overallScore,
+          status: finalQuality.status,
+          grounded: finalQuality.grounded,
+          scores: finalQuality.scores,
+        },
+      },
+    });
+  } catch (err) {
+    if (err instanceof ResearchCancelledError) {
+      // cancelResearch() already flipped status + emitted the event; only
+      // handle the case where cancellation came from elsewhere.
+      const session = getResearch(researchId);
+      if (session && session.status !== RESEARCH_STATUS.CANCELLED) {
+        updateResearch(researchId, {
+          status:       RESEARCH_STATUS.CANCELLED,
+          currentAgent: null,
+        });
+        fire(researchId, {
+          type:    EVENT_TYPES.AGENT_UPDATE,
+          agent:   AGENT_IDS.ORCHESTRATOR,
+          status:  AGENT_STATES.IDLE,
+          action:  'cancelled',
+          message: 'Research cancelled by user.',
+          payload: { cancelled: true },
+        });
+      }
+      return;
+    }
+
+    console.error(`[AgentEngine] Workflow error in session ${researchId}:`, err.message);
+    const session = getResearch(researchId);
+    if (session && session.status !== RESEARCH_STATUS.ERROR && session.status !== RESEARCH_STATUS.CANCELLED) {
+      failSession(researchId, session.currentAgent || AGENT_IDS.ORCHESTRATOR, 'engine_error', err.message);
+    }
+  } finally {
+    unregisterRun(researchId, runController);
   }
-
-  const approvalMsg = supportedClaims.length > 0
-    ? `Research paper approved with ${supportedClaims.length} verified claim(s). Citations and evidence validated.`
-    : `Research paper finalized with provisional findings: retrieved literature provided insufficient empirical evidence to support key claims.`;
-
-  await agentUpdate(researchId, AGENT_IDS.REVIEWER, AGENT_STATES.COMPLETED,
-    'approved', approvalMsg);
-  await delay(700);
-
-  // Orchestrator closes the loop
-  await agentUpdate(researchId, AGENT_IDS.ORCHESTRATOR, AGENT_STATES.COMPLETED,
-    'workflow_complete', 'Research workflow complete. Paper approved and ready.');
-  await delay(600);
-
-  // Mark session completed
-  updateResearch(researchId, {
-    status:       RESEARCH_STATUS.COMPLETED,
-    currentAgent: null,
-  });
-
-  // paper_completed — final event
-  fire(researchId, {
-    type:    EVENT_TYPES.PAPER_COMPLETED,
-    agent:   AGENT_IDS.REVIEWER,
-    status:  AGENT_STATES.COMPLETED,
-    action:  'paper_completed',
-    message: 'Research paper is complete and ready for viewing.',
-    to:      null,
-    payload: {
-      researchId,
-      topic,
-      sourceCount: allSources.length,
-      claimCount:  claims.length,
-      status:      'completed',
-      demo:        isDemo,
-    },
-  });
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * Start the deterministic demo research workflow asynchronously.
- * Fire-and-forget — does NOT block the HTTP response.
+ * Start the real research workflow asynchronously (fire-and-forget).
  *
  * @param {string} researchId
  */
-export function startDemoResearch(researchId) {
+export function startResearchWorkflow(researchId) {
   const session = getResearch(researchId);
   if (!session) {
     console.warn(`[AgentEngine] Session ${researchId} not found — aborting.`);
@@ -900,7 +895,7 @@ export function startDemoResearch(researchId) {
   runWorkflow(researchId, session.topic).catch((err) => {
     console.error(`[AgentEngine] Unhandled error in session ${researchId}:`, err.message);
     try {
-      updateResearch(researchId, { status: RESEARCH_STATUS.ERROR });
+      updateResearch(researchId, { status: RESEARCH_STATUS.ERROR, error: err.message });
       const event = createEvent({
         type:    EVENT_TYPES.ERROR,
         agent:   AGENT_IDS.ORCHESTRATOR,
@@ -917,5 +912,8 @@ export function startDemoResearch(researchId) {
   });
 }
 
-export const startResearchWorkflow = startDemoResearch;
-export { buildPaper, runWorkflow };
+export { buildPaper, runWorkflow, delay, makeClaimId };
+
+function makeClaimId() {
+  return `clm_${crypto.randomUUID().replace(/-/g, '')}`;
+}

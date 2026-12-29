@@ -7,7 +7,11 @@
 import 'dotenv/config';
 import express  from 'express';
 import cors     from 'cors';
+import path     from 'node:path';
+import { fileURLToPath } from 'node:url';
 import researchRoutes from './routes/researchRoutes.js';
+import { listResearch } from './services/researchService.js';
+import { getResearchMode } from './services/research/researchProvider.js';
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -56,6 +60,9 @@ app.get('/api/health', (_req, res) => {
     success: true,
     service: 'science-bots-backend',
     status:  'healthy',
+    mode:    getResearchMode(),
+    activeSessions: listResearch({ limit: 100 }).length,
+    uptimeSeconds: Math.round(process.uptime()),
   });
 });
 
@@ -75,8 +82,15 @@ app.use((err, _req, res, _next) => {
 });
 
 // ─── Start ────────────────────────────────────────────────────────────────────
-app.listen(PORT, () => {
-  console.log(`\n🚀 Science Bots Backend running on http://localhost:${PORT}`);
-  console.log(`   CORS origins: ${[...allowedOrigins].join(', ')} (+ *.netlify.app)`);
-  console.log(`   Health      : http://localhost:${PORT}/api/health\n`);
-});
+const isDirectRun = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  app.listen(PORT, () => {
+    console.log(`\n🚀 Science Bots Backend running on http://localhost:${PORT}`);
+    console.log(`   CORS origins: ${[...allowedOrigins].join(', ')} (+ *.netlify.app)`);
+    console.log(`   Health      : http://localhost:${PORT}/api/health\n`);
+  });
+}
+
+export { app };
