@@ -3600,7 +3600,12 @@ a.evidence-source-title:hover { text-decoration: underline; }
 .paper-viewer-body {
   padding: 26px 30px 36px;
   background: linear-gradient(180deg, #FFFDF9 0%, #FCFAF5 100%);
+  scrollbar-width: thin;
+  scrollbar-color: #D8CBB8 transparent;
 }
+.paper-viewer-body::-webkit-scrollbar { width: 6px; }
+.paper-viewer-body::-webkit-scrollbar-track { background: transparent; }
+.paper-viewer-body::-webkit-scrollbar-thumb { background: #D8CBB8; border-radius: 3px; }
 .manuscript-page { max-width: 740px; font-size: 13.3px; line-height: 1.66; }
 .manuscript-title { font-size: 24px; letter-spacing: -0.01em; }
 .manuscript-h2 { font-size: 11.5px; letter-spacing: 0.08em; color: #231F1A; border-bottom-color: #E6DDC9; }
@@ -3686,6 +3691,11 @@ a.evidence-source-title:hover { text-decoration: underline; }
   .start-btn {
     transition: none;
   }
+}
+
+/* Keep the mission HUD unobstructed by the host-provided corner badge */
+#nl-badge-frame {
+  display: none !important;
 }
 
 
