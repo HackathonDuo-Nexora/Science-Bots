@@ -10,7 +10,10 @@ const isLocalhost = !hostname || hostname === 'localhost' || hostname === '127.0
 // Production fallback keeps the deployed Netlify site wired to the project's
 // own Render API even if VITE_API_URL was not injected at build time.
 const fallbackBase = isLocalhost ? 'http://localhost:3000' : 'https://science-bots-api.onrender.com'
-const rawBase = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || fallbackBase) as string
+const configuredBase = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || '') as string
+// Ignore any stale build setting that still points at the previous team URL.
+const legacyBasePattern = /science-bots-backend\.onrender\.com/i
+const rawBase = configuredBase && !legacyBasePattern.test(configuredBase) ? configuredBase : fallbackBase
 export const API_BASE = rawBase.trim().replace(/\/+$/, '').replace(/\/api$/, '')
 
 /** List recent research sessions (history). Returns [] on any failure. */
